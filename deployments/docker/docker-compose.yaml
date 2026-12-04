@@ -95,7 +95,7 @@ services:
     build:
       context: ../..
       dockerfile: deployments/docker/api.Dockerfile
-    image: ghcr.io/observepilot/observepilot-api:${OP_VERSION:-latest}
+    image: ghcr.io/digitalrealmforgestudios/observepilot-api:${OP_VERSION:-latest}
     environment:
       OBSERVEPILOT_API_LOG_FORMAT: json
       OBSERVEPILOT_API_HTTP_PUBLIC_URL: ${OP_PUBLIC_URL:-http://localhost:8080}
@@ -125,7 +125,7 @@ services:
     <<: *restart
     build:
       context: ../../dashboard
-    image: ghcr.io/observepilot/observepilot-dashboard:${OP_VERSION:-latest}
+    image: ghcr.io/digitalrealmforgestudios/observepilot-dashboard:${OP_VERSION:-latest}
     environment:
       OBSERVEPILOT_API_URL: http://api:8080
     ports: ["${OP_DASHBOARD_PORT:-3000}:3000"]

@@ -51,6 +51,6 @@ jobs:
           context: dashboard
           push: true
           tags: |
-            ghcr.io/observepilot/observepilot-dashboard:${{ github.ref_name }}
-            ghcr.io/observepilot/observepilot-dashboard:latest
-      - run: cosign sign --yes ghcr.io/observepilot/observepilot-dashboard@${{ steps.build.outputs.digest }}
+            ghcr.io/digitalrealmforgestudios/observepilot-dashboard:${{ github.ref_name }}
+            ghcr.io/digitalrealmforgestudios/observepilot-dashboard:latest
+      - run: cosign sign --yes ghcr.io/digitalrealmforgestudios/observepilot-dashboard@${{ steps.build.outputs.digest }}

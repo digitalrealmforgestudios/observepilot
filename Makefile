@@ -71,9 +71,9 @@ compose-down: ## stop the stack (keeps volumes)
 	docker compose -f deployments/docker/docker-compose.yaml down
 
 images: ## build container images
-	docker build -f deployments/docker/api.Dockerfile -t ghcr.io/observepilot/observepilot-api:$(VERSION) --build-arg VERSION=$(VERSION) .
-	docker build -f deployments/docker/agent.Dockerfile -t ghcr.io/observepilot/observepilot-agent:$(VERSION) --build-arg VERSION=$(VERSION) .
-	docker build -t ghcr.io/observepilot/observepilot-dashboard:$(VERSION) dashboard
+	docker build -f deployments/docker/api.Dockerfile -t ghcr.io/digitalrealmforgestudios/observepilot-api:$(VERSION) --build-arg VERSION=$(VERSION) .
+	docker build -f deployments/docker/agent.Dockerfile -t ghcr.io/digitalrealmforgestudios/observepilot-agent:$(VERSION) --build-arg VERSION=$(VERSION) .
+	docker build -t ghcr.io/digitalrealmforgestudios/observepilot-dashboard:$(VERSION) dashboard
 
 clean:
 	rm -rf $(BIN) dist dashboard/.next

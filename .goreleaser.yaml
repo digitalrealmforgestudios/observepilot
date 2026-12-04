@@ -93,11 +93,11 @@ nfpms:
       preinstall: packaging/linux/preinstall.sh
 
 dockers:
-  - image_templates: ["ghcr.io/observepilot/observepilot-api:{{ .Version }}", "ghcr.io/observepilot/observepilot-api:latest"]
+  - image_templates: ["ghcr.io/digitalrealmforgestudios/observepilot-api:{{ .Version }}", "ghcr.io/digitalrealmforgestudios/observepilot-api:latest"]
     dockerfile: deployments/docker/api.Dockerfile
     use: buildx
     extra_files: [go.mod, go.sum, cmd, internal, api, configs, packaging]
-  - image_templates: ["ghcr.io/observepilot/observepilot-agent:{{ .Version }}", "ghcr.io/observepilot/observepilot-agent:latest"]
+  - image_templates: ["ghcr.io/digitalrealmforgestudios/observepilot-agent:{{ .Version }}", "ghcr.io/digitalrealmforgestudios/observepilot-agent:latest"]
     dockerfile: deployments/docker/agent.Dockerfile
     use: buildx
     extra_files: [go.mod, go.sum, cmd, internal, api, configs]

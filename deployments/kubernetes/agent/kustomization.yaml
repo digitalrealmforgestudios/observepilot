@@ -6,5 +6,5 @@ resources:
   - config.yaml
   - workloads.yaml
 images:
-  - name: ghcr.io/observepilot/observepilot-agent
+  - name: ghcr.io/digitalrealmforgestudios/observepilot-agent
     newTag: latest

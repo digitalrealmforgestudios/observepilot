@@ -50,7 +50,7 @@ spec:
           labelSelector: { matchLabels: { app: observepilot-api } }
       containers:
         - name: api
-          image: ghcr.io/observepilot/observepilot-api:latest
+          image: ghcr.io/digitalrealmforgestudios/observepilot-api:latest
           envFrom:
             - configMapRef: { name: observepilot-api }
             - secretRef: { name: observepilot-api }
@@ -112,7 +112,7 @@ spec:
     spec:
       containers:
         - name: dashboard
-          image: ghcr.io/observepilot/observepilot-dashboard:latest
+          image: ghcr.io/digitalrealmforgestudios/observepilot-dashboard:latest
           env:
             - { name: OBSERVEPILOT_API_URL, value: "http://observepilot-api:8080" }
           ports: [{ name: http, containerPort: 3000 }]

@@ -35,6 +35,9 @@ jobs:
         uses: golangci/golangci-lint-action@v6
         with:
           version: latest
+          # Build golangci-lint with the project's Go toolchain; prebuilt
+          # binaries may be built with an older Go than go.mod requires.
+          install-mode: goinstall
           args: --timeout=5m
 
   postgres-integration:
