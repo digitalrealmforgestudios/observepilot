@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ObservePilot Agent launchd daemon (/Library/LaunchDaemons). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.observepilot.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/observe-agent</string>
+    <string>run</string>
+    <string>--config</string>
+    <string>/usr/local/etc/observepilot/agent.yaml</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>/usr/local/var/log/observepilot-agent.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/usr/local/var/log/observepilot-agent.err.log</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

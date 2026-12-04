@@ -1,0 +1,132 @@
+# Node Agent (DaemonSet): host + node metrics, kubelet stats, container logs.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: observepilot-node-agent
+  namespace: observepilot
+  labels: { app.kubernetes.io/name: observepilot-agent, app.kubernetes.io/component: node-agent }
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: observepilot-agent, app.kubernetes.io/component: node-agent }
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 10% }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: observepilot-agent, app.kubernetes.io/component: node-agent }
+    spec:
+      serviceAccountName: observepilot-node-agent
+      hostPID: true            # process discovery of host processes
+      hostNetwork: false
+      tolerations:
+        - operator: Exists     # also run on control-plane and tainted nodes
+      priorityClassName: system-node-critical
+      containers:
+        - name: agent
+          image: ghcr.io/observepilot/observepilot-agent:latest
+          args: ["run", "--config", "/etc/observepilot/node.yaml"]
+          env:
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - name: NODE_IP
+              valueFrom: { fieldRef: { fieldPath: status.hostIP } }
+          securityContext:
+            runAsUser: 0                      # required to read /var/log/pods (root 0640)
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["DAC_READ_SEARCH", "SYS_PTRACE"]   # read logs / attribute sockets to processes
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { cpu: 500m, memory: 384Mi }
+          volumeMounts:
+            # Host filesystem mounts restricted to the paths required for collection.
+            - { name: proc, mountPath: /host/proc, readOnly: true }
+            - { name: sys, mountPath: /host/sys, readOnly: true }
+            - { name: etc, mountPath: /host/etc, readOnly: true }
+            - { name: run, mountPath: /host/run, readOnly: true }
+            - { name: pod-logs, mountPath: /host/var/log/pods, readOnly: true }
+            - { name: data, mountPath: /var/lib/observepilot }
+            - { name: config, mountPath: /etc/observepilot/node.yaml, subPath: node.yaml, readOnly: true }
+            - { name: enrollment, mountPath: /etc/observepilot/enrollment, readOnly: true }
+          livenessProbe:
+            exec: { command: ["/usr/local/bin/observe-agent", "status", "--config", "/etc/observepilot/node.yaml"] }
+            periodSeconds: 60
+            failureThreshold: 3
+      volumes:
+        - { name: proc, hostPath: { path: /proc } }
+        - { name: sys, hostPath: { path: /sys } }
+        - { name: etc, hostPath: { path: /etc } }
+        - { name: run, hostPath: { path: /run } }
+        - { name: pod-logs, hostPath: { path: /var/log/pods } }
+        - { name: data, hostPath: { path: /var/lib/observepilot, type: DirectoryOrCreate } }
+        - { name: config, configMap: { name: observepilot-agent } }
+        - { name: enrollment, secret: { secretName: observepilot-enrollment, defaultMode: 0400 } }
+---
+# Cluster Collector (Deployment): Kubernetes API discovery, object state, events.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: observepilot-cluster-collector
+  namespace: observepilot
+  labels: { app.kubernetes.io/name: observepilot-agent, app.kubernetes.io/component: cluster-collector }
+spec:
+  replicas: 1          # single active collector; Kubernetes restarts it on failure
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: observepilot-agent, app.kubernetes.io/component: cluster-collector }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: observepilot-agent, app.kubernetes.io/component: cluster-collector }
+    spec:
+      serviceAccountName: observepilot-cluster-collector
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: collector
+          image: ghcr.io/observepilot/observepilot-agent:latest
+          args: ["run", "--config", "/etc/observepilot/cluster.yaml"]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 1, memory: 512Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/observepilot }
+            - { name: config, mountPath: /etc/observepilot/cluster.yaml, subPath: cluster.yaml, readOnly: true }
+            - { name: enrollment, mountPath: /etc/observepilot/enrollment, readOnly: true }
+      volumes:
+        - { name: data, persistentVolumeClaim: { claimName: observepilot-cluster-collector } }
+        - { name: config, configMap: { name: observepilot-agent } }
+        - { name: enrollment, secret: { secretName: observepilot-enrollment, defaultMode: 0400 } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: observepilot-cluster-collector
+  namespace: observepilot
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources: { requests: { storage: 2Gi } }   # credentials + persistent telemetry queue
+---
+# Egress-only network policy: agents need DNS, the platform and the kubelet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: observepilot-agent
+  namespace: observepilot
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: observepilot-agent }
+  policyTypes: ["Ingress", "Egress"]
+  ingress: []            # no inbound connections required
+  egress:
+    - ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - ports: [{ port: 443, protocol: TCP }, { port: 4319, protocol: TCP }, { port: 9090, protocol: TCP }]   # platform API / ingest / control
+    - ports: [{ port: 10250, protocol: TCP }, { port: 6443, protocol: TCP }]                                 # kubelet / Kubernetes API

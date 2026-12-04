@@ -1,0 +1,25 @@
+# Binaries and build output
+/bin/
+/dist/
+/.dev/
+*.exe
+*.test
+coverage.out
+
+# Dashboard
+/dashboard/node_modules/
+/dashboard/.next/
+/dashboard/next-env.d.ts
+/dashboard/tsconfig.tsbuildinfo
+
+# Local secrets / state
+*.local.yaml
+.env
+.env.*
+credentials.json
+enrollment-token
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

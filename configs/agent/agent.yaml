@@ -1,0 +1,148 @@
+# ObservePilot Agent configuration (/etc/observepilot/agent.yaml).
+# Any key can be overridden with OBSERVEPILOT_<SECTION>_<KEY>, e.g.
+# OBSERVEPILOT_PLATFORM_URL or OBSERVEPILOT_ENROLLMENT_TOKEN.
+# Discovery is automatic: modules set to "auto" are enabled only when the
+# technology is detected, and missing technologies are reported as such.
+
+agent:
+  mode: host                 # host | node (Kubernetes DaemonSet) | cluster (Kubernetes Deployment)
+  data_dir: /var/lib/observepilot
+  environment: production
+  region: ""
+  labels: {}                 # static labels added to every signal
+  host_root: ""              # e.g. /host when running in a container with the host fs mounted
+
+platform:
+  url: https://observe.example.com
+  ingest_url: ""             # defaults to the value returned at enrollment
+  enrollment_token: ""       # one-time token from `observe agent register`
+  enrollment_token_file: /etc/observepilot/enrollment-token
+  timeout: 15s
+  tls:
+    ca_file: ""
+    insecure_skip_verify: false
+    grpc_insecure: false     # plaintext control stream (development only)
+
+log:
+  level: info
+  format: json
+
+health:
+  enabled: true
+  listen: 127.0.0.1:8790     # local only: /healthz /status /inventory /metrics
+
+buffer:                      # persistent telemetry queue
+  max_bytes: 268435456       # 256 MiB on disk
+  max_age: 72h
+  full_behavior: drop_oldest # drop_oldest | drop_newest
+
+pipeline:
+  batch_size: 500
+  flush_interval: 10s
+  max_memory_items: 20000
+  export_timeout: 30s
+  max_backoff: 5m
+  exclude_metrics: []        # regexes, e.g. ["^process\\."]
+  redact_patterns: []        # extra regexes masked in logs
+  max_points_per_metric: 2000
+  compression: gzip
+
+heartbeat:
+  interval: 30s
+  inventory_interval: 15s
+  full_inventory_interval: 10m
+
+discovery:
+  host:        { enabled: true, interval: 5m }
+  filesystem:  { enabled: true, interval: 5m }
+  network:     { enabled: true, interval: 5m }
+  process:     { enabled: true, interval: 30s }
+  service:     { enabled: auto, interval: 60s }
+  port:        { enabled: true, interval: 30s }
+  runtime:     { enabled: true, interval: 2m }
+  docker:      { enabled: auto, interval: 30s }
+  containerd:  { enabled: auto, interval: 60s }
+  kubernetes:  { enabled: auto, interval: 60s }
+  app_service: { enabled: true, interval: 60s }
+
+collectors:
+  host:    { enabled: true, interval: 15s }
+  disk:    { enabled: true, interval: 30s }
+  network: { enabled: true, interval: 15s }
+  process:
+    enabled: true
+    interval: 30s
+    top_n: 20
+    include: []              # process names always reported, e.g. ["^nginx$", "^postgres$"]
+    exclude: []
+  service: { enabled: auto, interval: 60s }
+  self:    { enabled: true, interval: 30s }
+  docker:
+    enabled: auto
+    endpoint: ""             # default unix:///var/run/docker.sock (never exposed over the network)
+    interval: 15s
+    max_concurrency: 8
+    logs: auto
+    max_log_containers: 200
+    log_tail_on_start: 100
+    metric_labels: ["com.docker.compose.project", "com.docker.compose.service"]
+    exclude_containers: []
+  containerd:
+    enabled: auto
+    socket: /run/containerd/containerd.sock
+  kubernetes:
+    enabled: auto
+    kubeconfig: ""
+    cluster_name: ""
+    node_name: ""            # defaults to $NODE_NAME
+    kubelet_url: ""          # defaults to https://$NODE_IP:10250
+    kubelet_insecure_skip_verify: true
+    interval: 15s
+    reconcile_interval: 60s
+    logs: auto
+    pod_log_path: /var/log/pods
+    events: true
+    metric_labels: ["app.kubernetes.io/name"]
+  journald:
+    enabled: false
+    units: []
+  log_files: []
+  #  - path: /var/log/nginx/*.log
+  #    service: nginx
+
+integrations:
+  auto_detect: true          # start no-credential integrations for detected apps
+  interval: 30s
+  prometheus: []
+  #  - name: node-exporter
+  #    url: http://127.0.0.1:9100/metrics
+  postgres: []
+  #  - name: main-db           # postgres_exporter
+  #    url: http://127.0.0.1:9187/metrics
+  mysql: []
+  rabbitmq: []
+  #  - name: broker
+  #    url: http://127.0.0.1:15692/metrics
+  minio: []
+  nginx: []
+  #  - name: web
+  #    url: http://127.0.0.1/nginx_status
+  redis: []
+  #  - name: cache
+  #    address: 127.0.0.1:6379
+  #    password_env: REDIS_PASSWORD
+  probes:
+    http: []
+    #  - name: api
+    #    url: https://api.example.com/healthz
+    #    expect_status: [200]
+    #    interval: 30s
+    tcp: []
+    tls: []
+    #  - name: api-cert
+    #    address: api.example.com:443
+    dns: []
+
+upgrade:
+  enabled: false             # opt-in self upgrade (checksum verified)
+  check_interval: 1h

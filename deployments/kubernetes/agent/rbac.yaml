@@ -1,0 +1,85 @@
+# Minimum RBAC (AGENTS.md §6.5): node-level and cluster-level read
+# permissions are separated; no cluster-admin, no write verbs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observepilot
+  labels:
+    pod-security.kubernetes.io/enforce: privileged   # node agent needs hostPath mounts
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: observepilot-node-agent
+  namespace: observepilot
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: observepilot-cluster-collector
+  namespace: observepilot
+---
+# Node agent: kubelet stats + metadata of pods scheduled on its node.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: observepilot-node-agent
+rules:
+  - apiGroups: [""]
+    resources: ["nodes/stats"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["kube-system"]   # cluster UID only
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: observepilot-node-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: observepilot-node-agent
+subjects:
+  - kind: ServiceAccount
+    name: observepilot-node-agent
+    namespace: observepilot
+---
+# Cluster collector: read-only watch of cluster objects and events.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: observepilot-cluster-collector
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces", "nodes", "pods", "events", "services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: observepilot-cluster-collector
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: observepilot-cluster-collector
+subjects:
+  - kind: ServiceAccount
+    name: observepilot-cluster-collector
+    namespace: observepilot

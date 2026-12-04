@@ -1,0 +1,119 @@
+# GoReleaser: independent binaries, checksums, cosign keyless signatures,
+# container images and packages (AGENTS.md §16, §17, Phase 9 "Signed releases").
+version: 2
+project_name: observepilot
+
+before:
+  hooks:
+    - go mod download
+    - go test ./...
+
+builds:
+  - id: observe-agent
+    main: ./cmd/agent
+    binary: observe-agent
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64, arm]
+    goarm: ["7"]
+    ignore:
+      - { goos: darwin, goarch: arm }
+      - { goos: windows, goarch: arm }
+    flags: [-trimpath]
+    ldflags: &ldflags
+      - -s -w
+      - -X github.com/digitalrealmforgestudios/observepilot/internal/shared/buildinfo.Version={{.Version}}
+      - -X github.com/digitalrealmforgestudios/observepilot/internal/shared/buildinfo.Commit={{.ShortCommit}}
+      - -X github.com/digitalrealmforgestudios/observepilot/internal/shared/buildinfo.Date={{.Date}}
+  - id: observe
+    main: ./cmd/observe
+    binary: observe
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: *ldflags
+  - id: observepilot-api
+    main: ./cmd/api
+    binary: observepilot-api
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: *ldflags
+
+archives:
+  - id: agent
+    ids: [observe-agent]
+    name_template: "observe-agent_{{ .Os }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}"
+    formats: [tar.gz]
+    format_overrides:
+      - { goos: windows, formats: [zip] }
+    files: [LICENSE*, README.md, configs/agent/agent.yaml]
+  - id: cli
+    ids: [observe]
+    name_template: "observe_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - { goos: windows, formats: [zip] }
+  - id: api
+    ids: [observepilot-api]
+    name_template: "observepilot-api_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    files: [configs/platform/platform.yaml]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+signs:
+  # Keyless signing with Sigstore (GitHub OIDC). Produces checksums.txt.sig
+  # and checksums.txt.pem verified by packaging/linux/install-agent.sh.
+  - cmd: cosign
+    certificate: "${artifact}.pem"
+    signature: "${artifact}.sig"
+    args: ["sign-blob", "--output-certificate=${certificate}", "--output-signature=${signature}", "${artifact}", "--yes"]
+    artifacts: checksum
+
+nfpms:
+  - id: agent-packages
+    package_name: observepilot-agent
+    ids: [observe-agent]
+    vendor: ObservePilot
+    homepage: https://github.com/digitalrealmforgestudios/observepilot
+    description: ObservePilot infrastructure observability agent
+    license: Apache-2.0
+    formats: [deb, rpm]
+    bindir: /usr/local/bin
+    contents:
+      - { src: deployments/systemd/observepilot-agent.service, dst: /etc/systemd/system/observepilot-agent.service, type: config }
+      - { src: configs/agent/agent.yaml, dst: /etc/observepilot/agent.yaml, type: "config|noreplace" }
+      - { src: deployments/systemd/profiles/, dst: /usr/share/observepilot/profiles/ }
+    scripts:
+      preinstall: packaging/linux/preinstall.sh
+
+dockers:
+  - image_templates: ["ghcr.io/observepilot/observepilot-api:{{ .Version }}", "ghcr.io/observepilot/observepilot-api:latest"]
+    dockerfile: deployments/docker/api.Dockerfile
+    use: buildx
+    extra_files: [go.mod, go.sum, cmd, internal, api, configs, packaging]
+  - image_templates: ["ghcr.io/observepilot/observepilot-agent:{{ .Version }}", "ghcr.io/observepilot/observepilot-agent:latest"]
+    dockerfile: deployments/docker/agent.Dockerfile
+    use: buildx
+    extra_files: [go.mod, go.sum, cmd, internal, api, configs]
+
+docker_signs:
+  - cmd: cosign
+    artifacts: images
+    args: ["sign", "${artifact}@${digest}", "--yes"]
+
+release:
+  extra_files:
+    - glob: packaging/linux/install-agent.sh
+    - glob: deployments/systemd/observepilot-agent.service
+    - glob: packaging/darwin/com.observepilot.agent.plist
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:"]

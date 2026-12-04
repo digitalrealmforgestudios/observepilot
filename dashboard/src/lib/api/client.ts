@@ -1,0 +1,71 @@
+// Platform API client. Requests go to the dashboard origin and are proxied
+// to the Platform API (next.config.mjs rewrites).
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+let tokenProvider: () => Promise<string | null> = async () => null;
+let onUnauthorized: () => void = () => {};
+
+export function configureApi(opts: { token: () => Promise<string | null>; unauthorized: () => void }) {
+  tokenProvider = opts.token;
+  onUnauthorized = opts.unauthorized;
+}
+
+export type Query = Record<string, string | number | boolean | undefined | null>;
+
+export function buildQuery(q?: Query): string {
+  if (!q) return "";
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) {
+    if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
+  }
+  const s = p.toString();
+  return s ? `?${s}` : "";
+}
+
+export async function api<T>(path: string, opts: { method?: string; query?: Query; body?: unknown } = {}): Promise<T> {
+  const token = await tokenProvider();
+  const res = await fetch(`/api/v1${path}${buildQuery(opts.query)}`, {
+    method: opts.method ?? "GET",
+    headers: {
+      Accept: "application/json",
+      ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    cache: "no-store",
+  });
+  if (res.status === 401) onUnauthorized();
+  if (!res.ok) {
+    let body: { error?: string; message?: string } = {};
+    try {
+      body = await res.json();
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, body.error ?? "error", body.message ?? res.statusText);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+/** Opens a Server-Sent Events stream (EventSource cannot send headers; the
+ * API accepts access_token as a query parameter on /stream endpoints only). */
+export async function openStream(path: string, query: Query, onData: (data: string) => void, onError: (msg: string) => void) {
+  const token = await tokenProvider();
+  const es = new EventSource(`/api/v1${path}${buildQuery({ ...query, access_token: token ?? undefined })}`);
+  es.onmessage = (ev) => onData(ev.data);
+  es.addEventListener("error", (ev) => {
+    const data = (ev as MessageEvent).data;
+    if (data) onError(String(data));
+  });
+  return () => es.close();
+}

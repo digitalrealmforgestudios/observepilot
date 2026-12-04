@@ -1,0 +1,7 @@
+.git
+bin
+dist
+.dev
+dashboard/node_modules
+dashboard/.next
+**/*.test

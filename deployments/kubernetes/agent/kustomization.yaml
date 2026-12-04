@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: observepilot
+resources:
+  - rbac.yaml
+  - config.yaml
+  - workloads.yaml
+images:
+  - name: ghcr.io/observepilot/observepilot-agent
+    newTag: latest

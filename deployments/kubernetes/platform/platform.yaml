@@ -1,0 +1,131 @@
+# ObservePilot Platform on Kubernetes (high availability). PostgreSQL, Redis,
+# VictoriaMetrics, Loki, the OpenTelemetry Collector and Keycloak are expected
+# to be provided by their own operators / Helm charts.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observepilot-platform
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: observepilot-api
+  namespace: observepilot-platform
+type: Opaque
+stringData:
+  OBSERVEPILOT_API_STORAGE_POSTGRES_DSN: "postgres://observepilot:CHANGE_ME@postgres:5432/observepilot?sslmode=require"
+  OBSERVEPILOT_API_REDIS_URL: "redis://redis:6379/0"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: observepilot-api
+  namespace: observepilot-platform
+data:
+  OBSERVEPILOT_API_HTTP_PUBLIC_URL: "https://observe.example.com"
+  OBSERVEPILOT_API_INGEST_PUBLIC_URL: "https://ingest.observe.example.com"
+  OBSERVEPILOT_API_INGEST_COLLECTOR_URL: "http://otel-collector:4318"
+  OBSERVEPILOT_API_GRPC_PUBLIC_ADDRESS: "control.observe.example.com:443"
+  OBSERVEPILOT_API_AUTH_ISSUER: "https://keycloak.observe.example.com/realms/observepilot"
+  OBSERVEPILOT_API_TELEMETRY_VICTORIAMETRICS_URL: "http://victoriametrics:8428"
+  OBSERVEPILOT_API_TELEMETRY_LOKI_URL: "http://loki-gateway:80"
+  OBSERVEPILOT_API_HTTP_CORS_ORIGINS: "https://dashboard.observe.example.com"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: observepilot-api
+  namespace: observepilot-platform
+spec:
+  replicas: 3            # stateless; background jobs use a Redis leader lock
+  selector: { matchLabels: { app: observepilot-api } }
+  template:
+    metadata: { labels: { app: observepilot-api } }
+    spec:
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: observepilot-api } }
+      containers:
+        - name: api
+          image: ghcr.io/observepilot/observepilot-api:latest
+          envFrom:
+            - configMapRef: { name: observepilot-api }
+            - secretRef: { name: observepilot-api }
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: ingest, containerPort: 4319 }
+            - { name: grpc, containerPort: 9090 }
+          readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 20 }
+          resources:
+            requests: { cpu: 200m, memory: 256Mi }
+            limits: { cpu: "2", memory: 1Gi }
+          securityContext: { readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: observepilot-api
+  namespace: observepilot-platform
+spec:
+  selector: { app: observepilot-api }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+    - { name: ingest, port: 4319, targetPort: ingest }
+    - { name: grpc, port: 9090, targetPort: grpc, appProtocol: kubernetes.io/h2c }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: observepilot-api
+  namespace: observepilot-platform
+spec:
+  minAvailable: 2
+  selector: { matchLabels: { app: observepilot-api } }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: observepilot-api
+  namespace: observepilot-platform
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: observepilot-api }
+  minReplicas: 3
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: observepilot-dashboard
+  namespace: observepilot-platform
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: observepilot-dashboard } }
+  template:
+    metadata: { labels: { app: observepilot-dashboard } }
+    spec:
+      containers:
+        - name: dashboard
+          image: ghcr.io/observepilot/observepilot-dashboard:latest
+          env:
+            - { name: OBSERVEPILOT_API_URL, value: "http://observepilot-api:8080" }
+          ports: [{ name: http, containerPort: 3000 }]
+          readinessProbe: { httpGet: { path: /api/health, port: http } }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: "1", memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: observepilot-dashboard
+  namespace: observepilot-platform
+spec:
+  selector: { app: observepilot-dashboard }
+  ports: [{ name: http, port: 80, targetPort: http }]

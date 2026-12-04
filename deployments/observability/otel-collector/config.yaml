@@ -1,0 +1,90 @@
+# OpenTelemetry Collector (contrib) — ObservePilot telemetry gateway.
+# The Platform API ingest gateway authenticates agents, enforces tenant
+# attributes and forwards OTLP here with X-Scope-OrgID = organization ID.
+# Batching, retry and export are owned by the collector (AGENTS.md §15.2).
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  headers_setter:
+    headers:
+      - action: upsert
+        key: X-Scope-OrgID          # Loki tenant = ObservePilot organization
+        from_context: X-Scope-OrgID
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        include_metadata: true      # keep X-Scope-OrgID in the request context
+      grpc:
+        endpoint: 0.0.0.0:4317
+        include_metadata: true
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+  batch:
+    send_batch_size: 8192
+    timeout: 5s
+    metadata_keys: [X-Scope-OrgID]  # never mix tenants in one batch
+    metadata_cardinality_limit: 1000
+
+exporters:
+  # Metrics → VictoriaMetrics. Resource attributes become labels; names are
+  # converted dots→underscores without unit suffixes, e.g.
+  # system.cpu.busy{host.id} → system_cpu_busy{host_id}.
+  prometheusremotewrite/victoriametrics:
+    endpoint: http://victoriametrics:8428/api/v1/write
+    resource_to_telemetry_conversion:
+      enabled: true
+    add_metric_suffixes: false
+    target_info:
+      enabled: false
+    retry_on_failure:
+      enabled: true
+    remote_write_queue:
+      enabled: true
+      queue_size: 20000
+      num_consumers: 4
+
+  # Logs → Loki native OTLP endpoint, tenant per organization.
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+    auth:
+      authenticator: headers_setter
+    retry_on_failure:
+      enabled: true
+    sending_queue:
+      enabled: true
+      queue_size: 5000
+
+  # Traces → Tempo (optional).
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+    auth:
+      authenticator: headers_setter
+
+service:
+  extensions: [health_check, headers_setter]
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheusremotewrite/victoriametrics]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/loki]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/tempo]
+  telemetry:
+    metrics:
+      level: normal

@@ -1,0 +1,61 @@
+# ObservePilot Platform API configuration.
+# Every key can be overridden with OBSERVEPILOT_API_<SECTION>_<KEY>, e.g.
+# OBSERVEPILOT_API_STORAGE_POSTGRES_DSN.
+
+log:
+  level: info
+  format: json
+
+http:                       # control plane: CLI, dashboard, agent management
+  listen: ":8080"
+  public_url: "https://observe.example.com"
+  cors_origins: ["https://dashboard.observe.example.com"]
+  tls_cert: ""              # terminate TLS here or at the load balancer
+  tls_key: ""
+  static_dir: "/usr/share/observepilot"   # serves /install-agent.sh and /releases
+
+ingest:                     # data plane: OTLP from agents (separate listener)
+  listen: ":4319"
+  public_url: "https://ingest.observe.example.com"
+  collector_url: "http://otel-collector:4318"
+  max_bytes: 16777216
+
+grpc:                       # agent control stream (outbound from agents)
+  listen: ":9090"
+  public_address: "control.observe.example.com:443"
+  tls_cert: ""
+  tls_key: ""
+
+storage:
+  driver: postgres          # postgres | memory (development only)
+  postgres_dsn: "postgres://observepilot:observepilot@postgres:5432/observepilot?sslmode=disable"
+  max_conns: 20
+
+redis:
+  url: "redis://redis:6379/0"   # required for multiple API replicas (HA)
+
+auth:
+  mode: oidc                # oidc (Keycloak) | dev
+  issuer: "https://keycloak.observe.example.com/realms/observepilot"
+  audiences: ["observepilot-dashboard", "observepilot-cli"]
+  cli_client_id: observepilot-cli
+  web_client_id: observepilot-dashboard
+
+telemetry:
+  victoriametrics_url: "http://victoriametrics:8428"
+  loki_url: "http://loki:3100"
+  tempo_url: "http://tempo:3200"
+
+bootstrap:
+  organization: default
+  project: default
+  auto_join: true           # users without membership join the default org
+  first_user_owner: true    # first user becomes owner, later users viewer
+  default_rules: true
+
+alerting:
+  evaluation_interval: 30s
+
+retention:
+  removed_resources_days: 30
+  audit_days: 365

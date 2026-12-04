@@ -1,0 +1,147 @@
+# ObservePilot platform stack for evaluation / single-node self-hosting.
+#   docker compose -f deployments/docker/docker-compose.yaml up -d
+# Dashboard:  http://localhost:${OP_DASHBOARD_PORT:-3000}
+# API:        http://localhost:${OP_API_PORT:-8080}   (agents enroll here)
+# Keycloak:   http://localhost:${OP_KEYCLOAK_PORT:-8081} (admin / admin)
+# Optional profiles: --profile traces (Tempo), --profile archive (MinIO), --profile grafana
+
+name: observepilot
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  postgres:
+    <<: *restart
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: observepilot
+      POSTGRES_USER: observepilot
+      POSTGRES_PASSWORD: ${OP_POSTGRES_PASSWORD:-observepilot}
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U observepilot"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    <<: *restart
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+
+  victoriametrics:
+    <<: *restart
+    image: victoriametrics/victoria-metrics:v1.106.1
+    command:
+      - -storageDataPath=/storage
+      - -retentionPeriod=${OP_METRICS_RETENTION:-30d}   # retention policy
+      - -search.maxUniqueTimeseries=1000000
+      - -httpListenAddr=:8428
+    volumes: [victoriametrics:/storage]
+
+  loki:
+    <<: *restart
+    image: grafana/loki:3.3.2
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ../observability/loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki:/loki
+
+  tempo:
+    <<: *restart
+    image: grafana/tempo:2.6.1
+    profiles: [traces]
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ../observability/tempo/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo:/var/tempo
+
+  otel-collector:
+    <<: *restart
+    image: otel/opentelemetry-collector-contrib:0.116.1
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ../observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    depends_on: [victoriametrics, loki]
+
+  keycloak:
+    <<: *restart
+    image: quay.io/keycloak/keycloak:26.0
+    command: ["start-dev", "--import-realm", "--http-port=8081"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${OP_KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_HOSTNAME: http://localhost:${OP_KEYCLOAK_PORT:-8081}   # public issuer (browser + CLI)
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"                  # internal discovery via http://keycloak:8081
+    volumes:
+      - ../observability/keycloak/observepilot-realm.json:/opt/keycloak/data/import/observepilot-realm.json:ro
+    ports: ["${OP_KEYCLOAK_PORT:-8081}:8081"]
+
+  minio:
+    <<: *restart
+    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
+    profiles: [archive]
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${OP_MINIO_USER:-observepilot}
+      MINIO_ROOT_PASSWORD: ${OP_MINIO_PASSWORD:-observepilot-secret}
+    volumes: [minio:/data]
+
+  api:
+    <<: *restart
+    build:
+      context: ../..
+      dockerfile: deployments/docker/api.Dockerfile
+    image: ghcr.io/observepilot/observepilot-api:${OP_VERSION:-latest}
+    environment:
+      OBSERVEPILOT_API_LOG_FORMAT: json
+      OBSERVEPILOT_API_HTTP_PUBLIC_URL: ${OP_PUBLIC_URL:-http://localhost:8080}
+      OBSERVEPILOT_API_HTTP_STATIC_DIR: /usr/share/observepilot
+      OBSERVEPILOT_API_HTTP_CORS_ORIGINS: http://localhost:3000
+      OBSERVEPILOT_API_INGEST_PUBLIC_URL: ${OP_INGEST_URL:-http://localhost:4319}
+      OBSERVEPILOT_API_INGEST_COLLECTOR_URL: http://otel-collector:4318
+      OBSERVEPILOT_API_GRPC_PUBLIC_ADDRESS: ${OP_CONTROL_ADDR:-localhost:9090}
+      OBSERVEPILOT_API_STORAGE_POSTGRES_DSN: postgres://observepilot:${OP_POSTGRES_PASSWORD:-observepilot}@postgres:5432/observepilot?sslmode=disable
+      OBSERVEPILOT_API_REDIS_URL: redis://redis:6379/0
+      OBSERVEPILOT_API_AUTH_ISSUER: http://localhost:${OP_KEYCLOAK_PORT:-8081}/realms/observepilot
+      OBSERVEPILOT_API_AUTH_DISCOVERY_URL: http://keycloak:8081/realms/observepilot
+      OBSERVEPILOT_API_TELEMETRY_VICTORIAMETRICS_URL: http://victoriametrics:8428
+      OBSERVEPILOT_API_TELEMETRY_LOKI_URL: http://loki:3100
+      OBSERVEPILOT_API_TELEMETRY_TEMPO_URL: http://tempo:3200
+    ports:
+      - "${OP_API_PORT:-8080}:8080"     # control plane (CLI, dashboard, agent management)
+      - "${OP_INGEST_PORT:-4319}:4319"  # data plane (OTLP from agents)
+      - "${OP_GRPC_PORT:-9090}:9090"    # agent control stream
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      otel-collector: { condition: service_started }
+      keycloak: { condition: service_started }
+
+  dashboard:
+    <<: *restart
+    build:
+      context: ../../dashboard
+    image: ghcr.io/observepilot/observepilot-dashboard:${OP_VERSION:-latest}
+    environment:
+      OBSERVEPILOT_API_URL: http://api:8080
+    ports: ["${OP_DASHBOARD_PORT:-3000}:3000"]
+    depends_on: [api]
+
+  grafana:
+    <<: *restart
+    image: grafana/grafana:11.4.0
+    profiles: [grafana]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    ports: ["${OP_GRAFANA_PORT:-3001}:3000"]
+
+volumes:
+  postgres: {}
+  victoriametrics: {}
+  loki: {}
+  tempo: {}
+  minio: {}

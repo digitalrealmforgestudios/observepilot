@@ -1,0 +1,163 @@
+// Package http wires the Platform API routes. The control plane (REST for
+// CLI, dashboard and agent management) and the data plane (OTLP ingestion)
+// are served by separate Echo instances on separate listeners.
+package http
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"github.com/labstack/echo/v4"
+	echomw "github.com/labstack/echo/v4/middleware"
+	"go.uber.org/zap"
+
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/delivery/http/handler"
+	mw "github.com/digitalrealmforgestudios/observepilot/internal/platform/delivery/http/middleware"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/delivery/http/response"
+	"github.com/digitalrealmforgestudios/observepilot/internal/shared/contract"
+)
+
+// Options configure the routers.
+type Options struct {
+	CORSOrigins []string
+	StaticDir   string // serves install-agent.sh and agent release artifacts
+}
+
+func base(log *zap.Logger) *echo.Echo {
+	e := echo.New()
+	e.HideBanner, e.HidePort = true, true
+	e.HTTPErrorHandler = func(err error, c echo.Context) {
+		if c.Response().Committed {
+			return
+		}
+		_ = response.Error(c, err)
+	}
+	e.Use(echomw.RequestID())
+	e.Use(mw.Logger(log))
+	e.Use(echomw.RecoverWithConfig(echomw.RecoverConfig{LogErrorFunc: func(c echo.Context, err error, stack []byte) error {
+		log.Error("panic in handler", zap.Error(err), zap.ByteString("stack", stack))
+		return err
+	}}))
+	e.Use(echomw.SecureWithConfig(echomw.SecureConfig{XSSProtection: "", ContentTypeNosniff: "nosniff", XFrameOptions: "DENY", HSTSMaxAge: 31536000}))
+	return e
+}
+
+// NewControlPlane builds the control-plane API.
+func NewControlPlane(h *handler.Handler, log *zap.Logger, o Options) *echo.Echo {
+	e := base(log)
+	if len(o.CORSOrigins) > 0 {
+		e.Use(echomw.CORSWithConfig(echomw.CORSConfig{AllowOrigins: o.CORSOrigins, AllowCredentials: true,
+			AllowHeaders: []string{echo.HeaderAuthorization, echo.HeaderContentType}}))
+	}
+	e.Use(echomw.BodyLimit("130M"))
+
+	e.GET("/healthz", h.Healthz)
+	e.GET("/readyz", h.Readyz)
+	if o.StaticDir != "" {
+		e.GET("/install-agent.sh", func(c echo.Context) error {
+			return c.File(filepath.Join(o.StaticDir, "install-agent.sh"))
+		})
+		if st, err := os.Stat(filepath.Join(o.StaticDir, "releases")); err == nil && st.IsDir() {
+			e.Static("/releases", filepath.Join(o.StaticDir, "releases"))
+		}
+	}
+
+	v1 := e.Group("/api/v1")
+	v1.GET("/auth/config", h.AuthConfig)
+
+	// Agent API: outbound connections from monitored servers only.
+	v1.POST("/agent/enroll", h.Enroll)
+	ag := v1.Group("/agent", mw.Agent(h.Agents))
+	ag.POST("/heartbeat", h.Heartbeat)
+	ag.GET("/config", h.AgentConfig)
+	ag.POST("/inventory", h.AgentInventory)
+	ag.POST("/credential/rotate", h.AgentRotate)
+	ag.GET("/upgrade", h.AgentUpgrade)
+
+	// Human API (Keycloak OIDC).
+	u := v1.Group("", mw.User(h.Auth))
+	u.GET("/me", h.Me)
+	u.GET("/organizations", h.ListOrganizations)
+	u.POST("/organizations", h.CreateOrganization)
+	u.GET("/organizations/:org/members", h.ListMembers)
+	u.POST("/organizations/:org/members", h.AddMember)
+	u.PUT("/organizations/:org/quota", h.UpdateQuota)
+	u.GET("/organizations/:org/projects", h.ListProjects)
+	u.POST("/organizations/:org/projects", h.CreateProject)
+
+	u.GET("/overview", h.Overview)
+
+	u.GET("/servers", h.ListServers)
+	u.GET("/servers/:id", h.GetServer)
+	u.DELETE("/servers/:id", h.DeleteServer)
+	u.GET("/servers/:id/resources", h.ServerResources)
+	u.GET("/servers/:id/metrics", h.ServerMetrics)
+	u.GET("/resources", h.ListResources)
+	u.GET("/resources/:id", h.GetResource)
+
+	u.GET("/docker/engines", h.ResourcesByType(contract.ResourceDockerEngine))
+	u.GET("/docker/containers", h.ResourcesByType(contract.ResourceContainer))
+	u.GET("/docker/containers/:id/stats", h.ContainerStats)
+	u.GET("/docker/images", h.ResourcesByType(contract.ResourceImage))
+	u.GET("/docker/volumes", h.ResourcesByType(contract.ResourceDockerVolume))
+	u.GET("/docker/networks", h.ResourcesByType(contract.ResourceDockerNetwork))
+	u.GET("/docker/compose", h.ResourcesByType(contract.ResourceComposeProject))
+
+	u.GET("/kubernetes/clusters", h.ResourcesByType(contract.ResourceK8sCluster))
+	u.GET("/kubernetes/nodes", h.ResourcesByType(contract.ResourceK8sNode))
+	u.GET("/kubernetes/namespaces", h.ResourcesByType(contract.ResourceK8sNamespace))
+	u.GET("/kubernetes/pods", h.ResourcesByType(contract.ResourceK8sPod))
+	u.GET("/kubernetes/workloads", h.ResourcesByType(contract.ResourceK8sDeployment, contract.ResourceK8sStatefulSet, contract.ResourceK8sDaemonSet, contract.ResourceK8sJob))
+	u.GET("/kubernetes/deployments", h.ResourcesByType(contract.ResourceK8sDeployment))
+
+	u.POST("/metrics/query", h.QueryMetrics)
+	u.GET("/metrics/top", h.TopMetrics)
+	u.GET("/logs", h.QueryLogs)
+	u.GET("/logs/stream", h.StreamLogs)
+
+	u.GET("/alerts", h.ListAlerts)
+	u.GET("/alerts/:id", h.GetAlert)
+	u.POST("/alerts/:id/silence", h.SilenceAlert)
+	u.GET("/incidents", h.Incidents)
+	u.GET("/alert-rules", h.ListRules)
+	u.POST("/alert-rules", h.CreateRule)
+	u.PUT("/alert-rules/:id", h.UpdateRule)
+	u.DELETE("/alert-rules/:id", h.DeleteRule)
+	u.GET("/silences", h.ListSilences)
+	u.POST("/silences", h.CreateSilence)
+	u.DELETE("/silences/:id", h.DeleteSilence)
+	u.GET("/channels", h.ListChannels)
+	u.POST("/channels", h.CreateChannel)
+	u.DELETE("/channels/:id", h.DeleteChannel)
+
+	u.GET("/agents", h.ListAgents)
+	u.GET("/agents/:id", h.GetAgent)
+	u.DELETE("/agents/:id", h.RevokeAgent)
+	u.POST("/agents/:id/rotate", h.RotateAgent)
+	u.PUT("/agents/:id/version", h.SetAgentVersion)
+	u.GET("/projects/:project/agent-config", h.GetAgentConfigDoc)
+	u.PUT("/projects/:project/agent-config", h.PutAgentConfigDoc)
+	u.POST("/enrollment-tokens", h.CreateEnrollmentToken)
+	u.GET("/enrollment-tokens", h.ListEnrollmentTokens)
+	u.DELETE("/enrollment-tokens/:id", h.RevokeEnrollmentToken)
+
+	u.GET("/audit", h.AuditLog)
+	u.GET("/diagnose/server/:id", h.Diagnose)
+	return e
+}
+
+// NewDataPlane builds the OTLP ingestion gateway (agents only).
+func NewDataPlane(h *handler.Handler, log *zap.Logger) *echo.Echo {
+	e := base(log)
+	e.GET("/healthz", h.Healthz)
+	auth := mw.Agent(h.Agents)
+	for _, prefix := range []string{"", "/otlp"} {
+		g := e.Group(prefix+"/v1", auth)
+		g.POST("/metrics", h.OTLP("metrics"))
+		g.POST("/logs", h.OTLP("logs"))
+		g.POST("/traces", h.OTLP("traces"))
+	}
+	e.Any("/*", func(c echo.Context) error { return c.NoContent(http.StatusNotFound) })
+	return e
+}

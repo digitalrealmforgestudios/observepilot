@@ -1,0 +1,51 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: observepilot-enrollment
+  namespace: observepilot
+type: Opaque
+stringData:
+  # One-time enrollment tokens from `observe agent register` (one per role is
+  # recommended; each agent pod enrolls once and keeps its credential).
+  node-token: "REPLACE_WITH_ENROLLMENT_TOKEN"
+  cluster-token: "REPLACE_WITH_ENROLLMENT_TOKEN"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: observepilot-agent
+  namespace: observepilot
+data:
+  node.yaml: |
+    agent:
+      mode: node
+      data_dir: /var/lib/observepilot
+      host_root: /host                  # host /proc, /sys, /etc mounted read-only
+    platform:
+      url: https://observe.example.com
+      enrollment_token_file: /etc/observepilot/enrollment/node-token
+    health:
+      listen: 127.0.0.1:8790
+    discovery:
+      docker: { enabled: auto }
+      service: { enabled: auto }
+    collectors:
+      kubernetes:
+        enabled: true
+        cluster_name: production
+        logs: true                       # tail /var/log/pods on the node
+        kubelet_insecure_skip_verify: true
+      docker: { enabled: auto }
+  cluster.yaml: |
+    agent:
+      mode: cluster
+      data_dir: /var/lib/observepilot
+    platform:
+      url: https://observe.example.com
+      enrollment_token_file: /etc/observepilot/enrollment/cluster-token
+    collectors:
+      kubernetes:
+        enabled: true
+        cluster_name: production
+        events: true
+        reconcile_interval: 60s

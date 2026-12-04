@@ -1,0 +1,36 @@
+[Unit]
+Description=ObservePilot Agent
+Documentation=https://github.com/digitalrealmforgestudios/observepilot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=observepilot
+Group=observepilot
+ExecStart=/usr/local/bin/observe-agent run --config /etc/observepilot/agent.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=5
+
+# Hardening (AGENTS.md §17.1). Extra access is granted only through the
+# explicit capability profiles in /etc/systemd/system/observepilot-agent.service.d/.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+StateDirectory=observepilot
+StateDirectoryMode=0700
+ConfigurationDirectory=observepilot
+ReadWritePaths=/var/lib/observepilot
+LimitNOFILE=65536
+MemoryMax=512M
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

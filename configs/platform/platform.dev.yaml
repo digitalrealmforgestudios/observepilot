@@ -1,0 +1,28 @@
+# Local development: in-memory storage, static development token, no Redis.
+# Start with:  go run ./cmd/api --config configs/platform/platform.dev.yaml
+# Then:        export OBSERVEPILOT_TOKEN=dev-token-change-me-please
+log:
+  level: debug
+  format: console
+http:
+  listen: "127.0.0.1:8080"
+  public_url: "http://127.0.0.1:8080"
+  cors_origins: ["http://localhost:3000", "http://127.0.0.1:3000"]
+  static_dir: "packaging/linux"
+ingest:
+  listen: "127.0.0.1:4319"
+  public_url: "http://127.0.0.1:4319"
+  collector_url: ""          # set to http://127.0.0.1:4318 when the compose stack runs
+grpc:
+  listen: "127.0.0.1:9090"
+  public_address: "127.0.0.1:9090"
+storage:
+  driver: memory
+auth:
+  mode: dev
+  dev_token: "dev-token-change-me-please"
+telemetry:
+  victoriametrics_url: "http://127.0.0.1:8428"
+  loki_url: "http://127.0.0.1:3100"
+alerting:
+  evaluation_interval: 30s

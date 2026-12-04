@@ -1,0 +1,304 @@
+openapi: 3.1.0
+info:
+  title: ObservePilot Platform API
+  version: 1.0.0
+  description: |
+    Control-plane REST API used by the CLI, the dashboard and agents.
+    Human endpoints require a Keycloak (OIDC) bearer token; agent endpoints
+    require the agent credential plus `X-ObservePilot-Agent-ID`.
+    Most list / query endpoints accept `org` (ID or slug) and `project`
+    (ID or slug) query parameters; all data is scoped to the caller's
+    organizations. OTLP ingestion is served by the separate data-plane
+    listener (`/v1/metrics`, `/v1/logs`, `/v1/traces`).
+servers:
+  - url: https://observe.example.com
+security:
+  - userToken: []
+tags:
+  - { name: health }
+  - { name: agent-api, description: Called by agents (outbound only) }
+  - { name: tenancy }
+  - { name: inventory }
+  - { name: docker }
+  - { name: kubernetes }
+  - { name: telemetry }
+  - { name: alerts }
+  - { name: agents }
+paths:
+  /healthz:
+    get: { tags: [health], security: [], summary: Liveness, responses: { "200": { $ref: "#/components/responses/Health" } } }
+  /readyz:
+    get: { tags: [health], security: [], summary: Readiness incl. database / Redis / VictoriaMetrics / Loki, responses: { "200": { $ref: "#/components/responses/Health" }, "503": { $ref: "#/components/responses/Health" } } }
+  /api/v1/auth/config:
+    get:
+      tags: [health]
+      security: []
+      summary: OIDC discovery information for CLI / dashboard login
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { $ref: "#/components/schemas/AuthConfig" } } }
+
+  /api/v1/agent/enroll:
+    post:
+      tags: [agent-api]
+      security: []
+      summary: Exchange a one-time enrollment token for an agent identity
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/EnrollRequest" } } } }
+      responses:
+        "201": { description: Enrolled, content: { application/json: { schema: { $ref: "#/components/schemas/EnrollResponse" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { description: Organization server quota exceeded, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /api/v1/agent/heartbeat:
+    post:
+      tags: [agent-api]
+      security: [{ agentCredential: [], agentID: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/HeartbeatRequest" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/HeartbeatResponse" } } } }
+  /api/v1/agent/config:
+    get:
+      tags: [agent-api]
+      security: [{ agentCredential: [], agentID: [] }]
+      responses: { "200": { description: Effective remote configuration, content: { application/json: { schema: { $ref: "#/components/schemas/RemoteConfig" } } } } }
+  /api/v1/agent/inventory:
+    post:
+      tags: [agent-api]
+      security: [{ agentCredential: [], agentID: [] }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/InventoryReport" } } } }
+      responses: { "200": { description: Accepted, content: { application/json: { schema: { type: object, properties: { accepted: { type: integer }, removed: { type: integer } } } } } } }
+  /api/v1/agent/credential/rotate:
+    post:
+      tags: [agent-api]
+      security: [{ agentCredential: [], agentID: [] }]
+      responses: { "200": { description: New credential, content: { application/json: { schema: { type: object, properties: { credential: { type: string }, credential_expires_at: { type: string, format: date-time } } } } } } }
+  /api/v1/agent/upgrade:
+    get:
+      tags: [agent-api]
+      security: [{ agentCredential: [], agentID: [] }]
+      parameters: [{ name: os, in: query, schema: { type: string } }, { name: arch, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: Release to install, content: { application/json: { schema: { $ref: "#/components/schemas/UpgradeInfo" } } } }
+        "204": { description: No upgrade requested }
+
+  /api/v1/me:
+    get: { tags: [tenancy], responses: { "200": { description: Current user and memberships, content: { application/json: { schema: { $ref: "#/components/schemas/WhoAmI" } } } } } }
+  /api/v1/organizations:
+    get: { tags: [tenancy], responses: { "200": { description: Organizations of the caller } } }
+    post: { tags: [tenancy], requestBody: { content: { application/json: { schema: { type: object, properties: { name: { type: string }, slug: { type: string } } } } } }, responses: { "201": { description: Created } } }
+  /api/v1/organizations/{org}/projects:
+    parameters: [{ $ref: "#/components/parameters/OrgPath" }]
+    get: { tags: [tenancy], responses: { "200": { description: Projects } } }
+    post: { tags: [tenancy], responses: { "201": { description: Created } } }
+  /api/v1/organizations/{org}/members:
+    parameters: [{ $ref: "#/components/parameters/OrgPath" }]
+    get: { tags: [tenancy], responses: { "200": { description: Members } } }
+    post: { tags: [tenancy], summary: Grant a role (owner only), responses: { "204": { description: OK } } }
+  /api/v1/organizations/{org}/quota:
+    parameters: [{ $ref: "#/components/parameters/OrgPath" }]
+    put: { tags: [tenancy], summary: Update quotas (max servers, ingest RPS, retention), responses: { "204": { description: OK } } }
+
+  /api/v1/overview:
+    get:
+      tags: [inventory]
+      parameters: [{ $ref: "#/components/parameters/Org" }, { $ref: "#/components/parameters/Project" }]
+      responses: { "200": { description: Infrastructure summary, content: { application/json: { schema: { $ref: "#/components/schemas/Overview" } } } } }
+  /api/v1/servers:
+    get:
+      tags: [inventory]
+      parameters: [{ $ref: "#/components/parameters/Org" }, { $ref: "#/components/parameters/Project" }, { name: search, in: query, schema: { type: string } }, { $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Offset" }]
+      responses: { "200": { description: Servers, content: { application/json: { schema: { $ref: "#/components/schemas/ServerPage" } } } } }
+  /api/v1/servers/{id}:
+    parameters: [{ $ref: "#/components/parameters/ServerPath" }]
+    get: { tags: [inventory], responses: { "200": { description: Server, content: { application/json: { schema: { $ref: "#/components/schemas/Server" } } } } } }
+    delete: { tags: [inventory], summary: Delete the server record and revoke its agent, responses: { "204": { description: Deleted } } }
+  /api/v1/servers/{id}/resources:
+    parameters: [{ $ref: "#/components/parameters/ServerPath" }]
+    get:
+      tags: [inventory]
+      parameters: [{ $ref: "#/components/parameters/Type" }, { $ref: "#/components/parameters/Attr" }, { name: include_removed, in: query, schema: { type: boolean } }]
+      responses: { "200": { description: Resources of the server, content: { application/json: { schema: { $ref: "#/components/schemas/ResourcePage" } } } } }
+  /api/v1/servers/{id}/metrics:
+    parameters: [{ $ref: "#/components/parameters/ServerPath" }]
+    get:
+      tags: [telemetry]
+      parameters: [{ name: period, in: query, schema: { type: string, example: 1h } }, { name: names, in: query, schema: { type: string, example: "cpu,memory,disk" } }]
+      responses: { "200": { description: Map of predefined host queries to series, content: { application/json: { schema: { type: object, additionalProperties: { type: array, items: { $ref: "#/components/schemas/MetricSeries" } } } } } } }
+  /api/v1/resources:
+    get:
+      tags: [inventory]
+      parameters: [{ $ref: "#/components/parameters/Org" }, { $ref: "#/components/parameters/Project" }, { $ref: "#/components/parameters/Type" }, { name: server, in: query, schema: { type: string } }, { $ref: "#/components/parameters/Attr" }]
+      responses: { "200": { description: Unified inventory, content: { application/json: { schema: { $ref: "#/components/schemas/ResourcePage" } } } } }
+  /api/v1/resources/{id}:
+    get: { tags: [inventory], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: Resource, content: { application/json: { schema: { $ref: "#/components/schemas/Resource" } } } } } }
+  /api/v1/diagnose/server/{id}:
+    get: { tags: [inventory], parameters: [{ $ref: "#/components/parameters/ServerPath" }], responses: { "200": { description: Diagnosis, content: { application/json: { schema: { $ref: "#/components/schemas/Diagnosis" } } } } } }
+
+  /api/v1/docker/containers: { get: { tags: [docker], parameters: [{ $ref: "#/components/parameters/Attr" }, { name: server, in: query, schema: { type: string } }], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/docker/containers/{id}/stats:
+    get: { tags: [docker], parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { name: period, in: query, schema: { type: string } }], responses: { "200": { description: Container metric series } } }
+  /api/v1/docker/images: { get: { tags: [docker], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/docker/volumes: { get: { tags: [docker], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/docker/networks: { get: { tags: [docker], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/docker/compose: { get: { tags: [docker], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/docker/engines: { get: { tags: [docker], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/kubernetes/clusters: { get: { tags: [kubernetes], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/kubernetes/nodes: { get: { tags: [kubernetes], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/kubernetes/namespaces: { get: { tags: [kubernetes], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/kubernetes/pods: { get: { tags: [kubernetes], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/kubernetes/workloads: { get: { tags: [kubernetes], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+  /api/v1/kubernetes/deployments: { get: { tags: [kubernetes], responses: { "200": { $ref: "#/components/responses/Resources" } } } }
+
+  /api/v1/metrics/query:
+    post:
+      tags: [telemetry]
+      summary: MetricsQL range query (tenant enforced with VictoriaMetrics extra_label)
+      parameters: [{ $ref: "#/components/parameters/Org" }, { $ref: "#/components/parameters/Project" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/MetricQueryRequest" } } } }
+      responses:
+        "200": { description: Series, content: { application/json: { schema: { $ref: "#/components/schemas/MetricQueryResult" } } } }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/metrics/top:
+    get:
+      tags: [telemetry]
+      parameters: [{ name: kind, in: query, schema: { enum: [host, container, process, pod] } }, { name: metric, in: query, schema: { enum: [cpu, memory, disk] } }, { $ref: "#/components/parameters/Limit" }]
+      responses: { "200": { description: Top consumers } }
+  /api/v1/logs:
+    get:
+      tags: [telemetry]
+      summary: Structured log query (LogQL built server-side; Loki tenant = organization)
+      parameters: &logParams
+        - { $ref: "#/components/parameters/Org" }
+        - { $ref: "#/components/parameters/Project" }
+        - { name: server, in: query, schema: { type: string } }
+        - { name: source, in: query, schema: { enum: [docker, kubernetes, kubernetes_events, journald, file] } }
+        - { name: container, in: query, schema: { type: string } }
+        - { name: namespace, in: query, schema: { type: string } }
+        - { name: pod, in: query, schema: { type: string } }
+        - { name: service, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { type: string } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: query, in: query, description: Raw LogQL (must start with a stream selector), schema: { type: string } }
+        - { name: since, in: query, schema: { type: string, example: 30m } }
+        - { $ref: "#/components/parameters/Limit" }
+      responses: { "200": { description: Log entries, content: { application/json: { schema: { $ref: "#/components/schemas/LogQueryResult" } } } } }
+  /api/v1/logs/stream:
+    get:
+      tags: [telemetry]
+      summary: Live tail (Server-Sent Events). access_token query parameter accepted for EventSource.
+      parameters: *logParams
+      responses: { "200": { description: text/event-stream of LogEntry JSON, content: { text/event-stream: {} } } }
+
+  /api/v1/alerts:
+    get: { tags: [alerts], parameters: [{ name: state, in: query, schema: { enum: [active, all] } }], responses: { "200": { description: Alerts, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Alert" } } } } } } }
+  /api/v1/alerts/{id}:
+    get: { tags: [alerts], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: Alert } } }
+  /api/v1/alerts/{id}/silence:
+    post: { tags: [alerts], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], requestBody: { content: { application/json: { schema: { type: object, properties: { duration: { type: string, example: 2h }, comment: { type: string } } } } } }, responses: { "201": { description: Silence created } } }
+  /api/v1/alert-rules:
+    get: { tags: [alerts], responses: { "200": { description: Rules } } }
+    post: { tags: [alerts], requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/AlertRule" } } } }, responses: { "201": { description: Created } } }
+  /api/v1/alert-rules/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    put: { tags: [alerts], responses: { "200": { description: Updated } } }
+    delete: { tags: [alerts], responses: { "204": { description: Deleted } } }
+  /api/v1/silences:
+    get: { tags: [alerts], responses: { "200": { description: Silences } } }
+    post: { tags: [alerts], responses: { "201": { description: Created } } }
+  /api/v1/channels:
+    get: { tags: [alerts], responses: { "200": { description: Notification channels } } }
+    post: { tags: [alerts], responses: { "201": { description: Created } } }
+  /api/v1/incidents:
+    get: { tags: [alerts], responses: { "200": { description: Incident history } } }
+
+  /api/v1/agents:
+    get: { tags: [agents], parameters: [{ $ref: "#/components/parameters/Org" }, { $ref: "#/components/parameters/Project" }], responses: { "200": { description: Agents, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Agent" } } } } } } }
+  /api/v1/agents/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    get: { tags: [agents], responses: { "200": { description: Agent with collectors and capabilities, content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } } } } }
+    delete: { tags: [agents], summary: Revoke the agent identity, responses: { "204": { description: Revoked } } }
+  /api/v1/agents/{id}/rotate:
+    post: { tags: [agents], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "204": { description: Rotation requested } } }
+  /api/v1/agents/{id}/version:
+    put: { tags: [agents], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "204": { description: Upgrade requested } } }
+  /api/v1/projects/{project}/agent-config:
+    parameters: [{ name: project, in: path, required: true, schema: { type: string } }, { name: agent, in: query, schema: { type: string } }]
+    get: { tags: [agents], responses: { "200": { description: Config document, content: { application/json: { schema: { $ref: "#/components/schemas/RemoteConfig" } } } } } }
+    put: { tags: [agents], summary: Update (version incremented, agents notified via the control stream), responses: { "200": { description: Saved } } }
+  /api/v1/enrollment-tokens:
+    get: { tags: [agents], parameters: [{ $ref: "#/components/parameters/Project" }], responses: { "200": { description: Tokens (without secrets) } } }
+    post:
+      tags: [agents]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { project_id: { type: string }, description: { type: string }, ttl_seconds: { type: integer, maximum: 604800 } } } } } }
+      responses: { "201": { description: Token (returned once) with install command } }
+  /api/v1/enrollment-tokens/{id}:
+    delete: { tags: [agents], parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "204": { description: Revoked } } }
+  /api/v1/audit:
+    get: { tags: [tenancy], summary: Audit log (admin), responses: { "200": { description: Entries } } }
+
+components:
+  securitySchemes:
+    userToken: { type: http, scheme: bearer, bearerFormat: JWT, description: Keycloak access token }
+    agentCredential: { type: http, scheme: bearer, description: Agent credential (opa_…) }
+    agentID: { type: apiKey, in: header, name: X-ObservePilot-Agent-ID }
+  parameters:
+    Org: { name: org, in: query, description: Organization ID or slug, schema: { type: string } }
+    Project: { name: project, in: query, description: Project ID or slug, schema: { type: string } }
+    OrgPath: { name: org, in: path, required: true, schema: { type: string } }
+    ServerPath: { name: id, in: path, required: true, description: Server ID, name or hostname, schema: { type: string } }
+    Type: { name: type, in: query, description: Comma-separated resource types, schema: { type: string } }
+    Attr: { name: "attr.{key}", in: query, description: Exact attribute match, e.g. attr.container.state=running, schema: { type: string } }
+    Limit: { name: limit, in: query, schema: { type: integer } }
+    Offset: { name: offset, in: query, schema: { type: integer } }
+  responses:
+    Health: { description: Health, content: { application/json: { schema: { type: object, properties: { status: { type: string }, version: { type: string }, checks: { type: object, additionalProperties: { type: string } } } } } } }
+    Error: { description: Error, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    Resources: { description: Resources, content: { application/json: { schema: { $ref: "#/components/schemas/ResourcePage" } } } }
+  schemas:
+    Error: { type: object, properties: { error: { type: string }, message: { type: string }, request_id: { type: string } } }
+    AuthConfig: { type: object, properties: { mode: { enum: [oidc, dev] }, issuer: { type: string }, cli_client_id: { type: string }, web_client_id: { type: string } } }
+    WhoAmI: { type: object, properties: { subject: { type: string }, email: { type: string }, organizations: { type: array, items: { type: object, properties: { organization_id: { type: string }, organization_slug: { type: string }, role: { enum: [viewer, member, admin, owner] } } } } } }
+    EnrollRequest:
+      type: object
+      required: [token, hostname, host_id]
+      properties: { token: { type: string }, hostname: { type: string }, host_id: { type: string }, os: { type: string }, platform: { type: string }, arch: { type: string }, agent_version: { type: string }, mode: { enum: [host, node, cluster] }, labels: { type: object, additionalProperties: { type: string } } }
+    EnrollResponse:
+      type: object
+      properties: { agent_id: { type: string }, server_id: { type: string }, organization_id: { type: string }, project_id: { type: string }, credential: { type: string }, credential_expires_at: { type: string, format: date-time }, ingest_url: { type: string }, control_grpc_address: { type: string }, heartbeat_interval_seconds: { type: integer } }
+    CollectorStatus: { type: object, properties: { name: { type: string }, kind: { type: string }, state: { type: string }, last_error: { type: string }, last_success: { type: string, format: date-time }, runs: { type: integer }, failures: { type: integer } } }
+    Capability: { type: object, properties: { name: { type: string }, status: { enum: [supported, unavailable, permission_denied, unsupported, requires_integration, disabled, error] }, detail: { type: string } } }
+    HeartbeatRequest:
+      type: object
+      properties: { agent_version: { type: string }, mode: { type: string }, hostname: { type: string }, config_version: { type: integer }, collectors: { type: array, items: { $ref: "#/components/schemas/CollectorStatus" } }, capabilities: { type: array, items: { $ref: "#/components/schemas/Capability" } }, stats: { type: object } }
+    HeartbeatResponse: { type: object, properties: { server_time: { type: string, format: date-time }, config_version: { type: integer }, desired_version: { type: string }, rotate_credential: { type: boolean } } }
+    RemoteConfig:
+      type: object
+      properties:
+        version: { type: integer }
+        environment: { type: string }
+        region: { type: string }
+        labels: { type: object, additionalProperties: { type: string } }
+        collectors: { type: object, additionalProperties: { type: object, properties: { enabled: { type: boolean }, interval: { type: string } } } }
+        exclude_metrics: { type: array, items: { type: string } }
+        redact_patterns: { type: array, items: { type: string } }
+    UpgradeInfo: { type: object, properties: { version: { type: string }, url: { type: string }, sha256: { type: string }, os: { type: string }, arch: { type: string } } }
+    Resource:
+      type: object
+      properties: { id: { type: string }, type: { type: string }, native_id: { type: string }, name: { type: string }, host_id: { type: string }, parent_id: { type: string }, state: { type: string }, attributes: { type: object, additionalProperties: { type: string } }, first_seen: { type: string, format: date-time }, last_seen: { type: string, format: date-time } }
+    InventoryReport: { type: object, properties: { full: { type: boolean }, resources: { type: array, items: { $ref: "#/components/schemas/Resource" } }, removed: { type: array, items: { type: string } }, reported_at: { type: string, format: date-time } } }
+    ResourcePage: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Resource" } }, total: { type: integer }, limit: { type: integer }, offset: { type: integer } } }
+    Server:
+      type: object
+      properties: { id: { type: string }, name: { type: string }, hostname: { type: string }, host_id: { type: string }, os: { type: string }, platform: { type: string }, arch: { type: string }, status: { enum: [online, offline, pending] }, agent_id: { type: string }, agent_version: { type: string }, last_heartbeat: { type: string, format: date-time }, resource_counts: { type: object, additionalProperties: { type: integer } } }
+    ServerPage: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Server" } }, total: { type: integer } } }
+    Agent:
+      type: object
+      properties: { id: { type: string }, hostname: { type: string }, mode: { type: string }, version: { type: string }, status: { type: string }, last_heartbeat: { type: string, format: date-time }, config_version: { type: integer }, applied_config_version: { type: integer }, collectors: { type: array, items: { $ref: "#/components/schemas/CollectorStatus" } }, capabilities: { type: array, items: { $ref: "#/components/schemas/Capability" } }, stats: { type: object } }
+    Overview: { type: object, properties: { total_servers: { type: integer }, online_servers: { type: integer }, offline_servers: { type: integer }, cpu_utilization: { type: number }, memory_utilization: { type: number }, disk_utilization: { type: number }, container_count: { type: integer }, kubernetes_clusters: { type: integer }, active_alerts: { type: integer } } }
+    MetricQueryRequest: { type: object, required: [query], properties: { query: { type: string }, start: { type: string, format: date-time }, end: { type: string, format: date-time }, step: { type: string } } }
+    MetricSeries: { type: object, properties: { labels: { type: object, additionalProperties: { type: string } }, points: { type: array, items: { type: array, prefixItems: [{ type: number }, { type: number }] } } } }
+    MetricQueryResult: { type: object, properties: { query: { type: string }, series: { type: array, items: { $ref: "#/components/schemas/MetricSeries" } } } }
+    LogQueryResult: { type: object, properties: { query: { type: string }, entries: { type: array, items: { type: object, properties: { timestamp: { type: string, format: date-time }, line: { type: string }, labels: { type: object, additionalProperties: { type: string } } } } } } }
+    AlertRule: { type: object, required: [project_id, name, expr, operator, threshold, severity], properties: { project_id: { type: string }, name: { type: string }, expr: { type: string }, operator: { enum: [">", ">=", "<", "<=", "==", "!="] }, threshold: { type: number }, for: { type: string }, severity: { enum: [info, warning, critical] }, enabled: { type: boolean } } }
+    Alert: { type: object, properties: { id: { type: string }, rule_name: { type: string }, state: { enum: [pending, firing, resolved] }, severity: { type: string }, labels: { type: object, additionalProperties: { type: string } }, value: { type: number }, starts_at: { type: string, format: date-time }, silenced: { type: boolean } } }
+    Diagnosis: { type: object, properties: { target: { type: string }, status: { type: string }, findings: { type: array, items: { type: object, properties: { check: { type: string }, status: { type: string }, message: { type: string } } } } } }

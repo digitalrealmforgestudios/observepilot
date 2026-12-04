@@ -1,0 +1,222 @@
+// TypeScript mirror of internal/shared/contract (Platform API DTOs).
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface Membership {
+  organization_id: string;
+  organization_slug: string;
+  role: string;
+}
+
+export interface WhoAmI {
+  subject: string;
+  email?: string;
+  name?: string;
+  organizations: Membership[];
+}
+
+export interface Project {
+  id: string;
+  organization_id: string;
+  slug: string;
+  name: string;
+}
+
+export interface Server {
+  id: string;
+  organization_id: string;
+  project_id: string;
+  name: string;
+  hostname: string;
+  host_id: string;
+  os: string;
+  platform: string;
+  arch: string;
+  status: "online" | "offline" | "pending";
+  agent_id?: string;
+  agent_version?: string;
+  last_heartbeat?: string;
+  labels?: Record<string, string>;
+  resource_counts?: Record<string, number>;
+  created_at: string;
+}
+
+export interface Resource {
+  id: string;
+  type: string;
+  native_id: string;
+  name: string;
+  host_id?: string;
+  parent_id?: string;
+  state: string;
+  attributes?: Record<string, string>;
+  first_seen: string;
+  last_seen: string;
+}
+
+export interface CollectorStatus {
+  name: string;
+  kind: string;
+  state: string;
+  last_error?: string;
+  last_success?: string;
+  interval_seconds?: number;
+  runs: number;
+  failures: number;
+}
+
+export interface Capability {
+  name: string;
+  status: string;
+  detail?: string;
+}
+
+export interface AgentStats {
+  cpu_percent: number;
+  memory_rss_bytes: number;
+  goroutines: number;
+  queue_items: number;
+  queue_bytes: number;
+  queue_max_bytes: number;
+  dropped: number;
+  export_retries: number;
+  exported: number;
+  last_export?: string;
+  last_heartbeat?: string;
+  uptime_seconds: number;
+  resources_tracked: number;
+}
+
+export interface Agent {
+  id: string;
+  organization_id: string;
+  project_id: string;
+  server_id: string;
+  hostname: string;
+  mode: string;
+  version: string;
+  desired_version?: string;
+  status: string;
+  last_heartbeat?: string;
+  config_version: number;
+  applied_config_version: number;
+  collectors?: CollectorStatus[];
+  capabilities?: Capability[];
+  stats?: AgentStats;
+  credential_expires_at?: string;
+  created_at: string;
+}
+
+export interface EnrollmentToken {
+  id: string;
+  project_id: string;
+  token?: string;
+  description?: string;
+  expires_at: string;
+  used_at?: string;
+  revoked_at?: string;
+  created_at: string;
+  install_command?: string;
+}
+
+export interface MetricSeries {
+  labels: Record<string, string>;
+  points: [number, number][];
+}
+
+export interface MetricQueryResult {
+  query: string;
+  series: MetricSeries[];
+}
+
+export interface LogEntry {
+  timestamp: string;
+  line: string;
+  labels: Record<string, string>;
+}
+
+export interface LogQueryResult {
+  query: string;
+  entries: LogEntry[];
+}
+
+export interface AlertEvent {
+  id: string;
+  alert_id: string;
+  rule_name: string;
+  severity: string;
+  state: string;
+  labels: Record<string, string>;
+  value: number;
+  created_at: string;
+}
+
+export interface Overview {
+  total_servers: number;
+  online_servers: number;
+  offline_servers: number;
+  cpu_utilization?: number;
+  memory_utilization?: number;
+  disk_utilization?: number;
+  container_count: number;
+  running_containers: number;
+  kubernetes_clusters: number;
+  active_alerts: number;
+  recent_incidents: AlertEvent[] | null;
+  resource_counts: Record<string, number>;
+}
+
+export interface AlertRule {
+  id: string;
+  project_id: string;
+  name: string;
+  description?: string;
+  expr: string;
+  operator: string;
+  threshold: number;
+  for: string;
+  severity: string;
+  labels?: Record<string, string>;
+  enabled: boolean;
+}
+
+export interface Alert {
+  id: string;
+  rule_id: string;
+  rule_name: string;
+  state: string;
+  severity: string;
+  labels: Record<string, string>;
+  value: number;
+  starts_at: string;
+  ends_at?: string;
+  silenced: boolean;
+}
+
+export interface Silence {
+  id: string;
+  project_id: string;
+  matchers: Record<string, string>;
+  comment: string;
+  created_by: string;
+  starts_at: string;
+  ends_at: string;
+}
+
+export interface Diagnosis {
+  target: string;
+  status: string;
+  findings: { check: string; status: string; message: string }[];
+}
+
+export interface AuthConfig {
+  mode: "oidc" | "dev";
+  issuer: string;
+  cli_client_id: string;
+  web_client_id: string;
+}

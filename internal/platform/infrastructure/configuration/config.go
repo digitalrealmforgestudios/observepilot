@@ -1,0 +1,153 @@
+// Package configuration loads the Platform API configuration.
+package configuration
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/digitalrealmforgestudios/observepilot/internal/shared/configutil"
+	"github.com/digitalrealmforgestudios/observepilot/internal/shared/logger"
+)
+
+// Config is the platform configuration.
+type Config struct {
+	Log       logger.Config   `mapstructure:"log"`
+	HTTP      HTTPConfig      `mapstructure:"http"`
+	Ingest    IngestConfig    `mapstructure:"ingest"`
+	GRPC      GRPCConfig      `mapstructure:"grpc"`
+	Storage   StorageConfig   `mapstructure:"storage"`
+	Redis     RedisConfig     `mapstructure:"redis"`
+	Auth      AuthConfig      `mapstructure:"auth"`
+	Telemetry TelemetryConfig `mapstructure:"telemetry"`
+	Bootstrap BootstrapConfig `mapstructure:"bootstrap"`
+	Alerting  AlertingConfig  `mapstructure:"alerting"`
+	Retention RetentionConfig `mapstructure:"retention"`
+	Tracing   TracingConfig   `mapstructure:"tracing"`
+}
+
+// HTTPConfig is the control-plane REST listener.
+type HTTPConfig struct {
+	Listen      string        `mapstructure:"listen"`
+	PublicURL   string        `mapstructure:"public_url"`
+	CORSOrigins []string      `mapstructure:"cors_origins"`
+	TLSCert     string        `mapstructure:"tls_cert"`
+	TLSKey      string        `mapstructure:"tls_key"`
+	Timeout     time.Duration `mapstructure:"timeout"`
+	StaticDir   string        `mapstructure:"static_dir"` // serves install-agent.sh etc.
+}
+
+// IngestConfig is the data-plane OTLP listener (logically separate from the control plane).
+type IngestConfig struct {
+	Listen       string `mapstructure:"listen"`
+	PublicURL    string `mapstructure:"public_url"`
+	CollectorURL string `mapstructure:"collector_url"` // OTLP/HTTP of the OTel Collector
+	MaxBytes     int    `mapstructure:"max_bytes"`
+}
+
+// GRPCConfig is the agent control stream listener.
+type GRPCConfig struct {
+	Listen        string `mapstructure:"listen"`
+	PublicAddress string `mapstructure:"public_address"`
+	TLSCert       string `mapstructure:"tls_cert"`
+	TLSKey        string `mapstructure:"tls_key"`
+}
+
+// StorageConfig selects the metadata store.
+type StorageConfig struct {
+	Driver      string `mapstructure:"driver"` // postgres | memory
+	PostgresDSN string `mapstructure:"postgres_dsn"`
+	MaxConns    int    `mapstructure:"max_conns"`
+}
+
+// RedisConfig configures Redis (optional; required for multi-replica HA).
+type RedisConfig struct {
+	URL string `mapstructure:"url"`
+}
+
+// AuthConfig configures human authentication.
+type AuthConfig struct {
+	Mode      string   `mapstructure:"mode"` // oidc | dev
+	Issuer    string   `mapstructure:"issuer"`
+	Discovery string   `mapstructure:"discovery_url"` // internal URL of the issuer (containers)
+	Audiences []string `mapstructure:"audiences"`
+	DevToken  string   `mapstructure:"dev_token"`
+	CLIClient string   `mapstructure:"cli_client_id"`
+	WebClient string   `mapstructure:"web_client_id"`
+}
+
+// TelemetryConfig configures telemetry stores.
+type TelemetryConfig struct {
+	VictoriaMetricsURL string `mapstructure:"victoriametrics_url"`
+	LokiURL            string `mapstructure:"loki_url"`
+	TempoURL           string `mapstructure:"tempo_url"`
+}
+
+// BootstrapConfig creates a default tenant on first start.
+type BootstrapConfig struct {
+	Organization   string `mapstructure:"organization"`
+	Project        string `mapstructure:"project"`
+	AutoJoin       bool   `mapstructure:"auto_join"`
+	FirstUserOwner bool   `mapstructure:"first_user_owner"`
+	DefaultRules   bool   `mapstructure:"default_rules"`
+}
+
+// AlertingConfig configures the evaluator.
+type AlertingConfig struct {
+	EvaluationInterval time.Duration `mapstructure:"evaluation_interval"`
+}
+
+// RetentionConfig configures metadata retention (telemetry retention is
+// configured on VictoriaMetrics / Loki themselves).
+type RetentionConfig struct {
+	RemovedResourcesDays int `mapstructure:"removed_resources_days"`
+	AuditDays            int `mapstructure:"audit_days"`
+}
+
+// TracingConfig configures the platform's own OpenTelemetry traces.
+type TracingConfig struct {
+	OTLPEndpoint string  `mapstructure:"otlp_endpoint"`
+	SampleRatio  float64 `mapstructure:"sample_ratio"`
+}
+
+// Defaults returns default values.
+func Defaults() map[string]any {
+	return map[string]any{
+		"log.level": "info", "log.format": "json",
+		"http.listen": ":8080", "http.public_url": "http://localhost:8080", "http.cors_origins": []string{"http://localhost:3000"},
+		"http.tls_cert": "", "http.tls_key": "", "http.timeout": "60s", "http.static_dir": "",
+		"ingest.listen": ":4319", "ingest.public_url": "http://localhost:4319", "ingest.collector_url": "", "ingest.max_bytes": 16 << 20,
+		"grpc.listen": ":9090", "grpc.public_address": "localhost:9090", "grpc.tls_cert": "", "grpc.tls_key": "",
+		"storage.driver": "postgres", "storage.postgres_dsn": "postgres://observepilot:observepilot@localhost:5432/observepilot?sslmode=disable", "storage.max_conns": 20,
+		"redis.url": "",
+		"auth.mode": "oidc", "auth.issuer": "http://localhost:8081/realms/observepilot", "auth.audiences": []string{"observepilot-dashboard", "observepilot-cli"}, "auth.discovery_url": "",
+		"auth.dev_token": "", "auth.cli_client_id": "observepilot-cli", "auth.web_client_id": "observepilot-dashboard",
+		"telemetry.victoriametrics_url": "http://localhost:8428", "telemetry.loki_url": "http://localhost:3100", "telemetry.tempo_url": "",
+		"bootstrap.organization": "default", "bootstrap.project": "default", "bootstrap.auto_join": true, "bootstrap.first_user_owner": true, "bootstrap.default_rules": true,
+		"alerting.evaluation_interval":     "30s",
+		"retention.removed_resources_days": 30, "retention.audit_days": 365,
+		"tracing.otlp_endpoint": "", "tracing.sample_ratio": 0.1,
+	}
+}
+
+// Load loads the configuration (env prefix OBSERVEPILOT_API_).
+func Load(file string) (*Config, error) {
+	var c Config
+	if _, err := configutil.Load(file, "OBSERVEPILOT_API", Defaults(), &c); err != nil {
+		return nil, err
+	}
+	switch c.Storage.Driver {
+	case "postgres", "memory":
+	default:
+		return nil, fmt.Errorf("storage.driver must be postgres or memory")
+	}
+	switch c.Auth.Mode {
+	case "oidc":
+	case "dev":
+		if len(c.Auth.DevToken) < 16 {
+			return nil, fmt.Errorf("auth.dev_token must be at least 16 characters in dev mode")
+		}
+	default:
+		return nil, fmt.Errorf("auth.mode must be oidc or dev")
+	}
+	return &c, nil
+}

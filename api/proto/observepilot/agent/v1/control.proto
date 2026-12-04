@@ -1,0 +1,40 @@
+// ObservePilot agent control stream (AGENTS.md §11.1 "Agent control: gRPC streaming").
+//
+// The Go implementation in internal/shared/controlrpc uses a hand-written
+// grpc.ServiceDesc with a JSON codec (content-subtype "json") whose field
+// names match the json_name of the messages below. When protoc is available
+// (`make proto`), stubs can be generated from this file without changing
+// the wire semantics of the service.
+syntax = "proto3";
+
+package observepilot.agent.v1;
+
+import "google/protobuf/struct.proto";
+
+option go_package = "github.com/digitalrealmforgestudios/observepilot/api/proto/observepilot/agent/v1;agentv1";
+
+// AgentControl is an outbound-only, agent-initiated bidirectional stream.
+// The monitored server never needs an inbound port.
+service AgentControl {
+  rpc Connect(stream AgentMessage) returns (stream ControlMessage);
+}
+
+message AgentMessage {
+  // hello | status | ack
+  string type = 1 [json_name = "type"];
+  string agent_id = 2 [json_name = "agent_id"];
+  string agent_version = 3 [json_name = "agent_version"];
+  int64 config_version = 4 [json_name = "config_version"];
+  // contract.HeartbeatRequest as a JSON object for type=status.
+  google.protobuf.Struct status = 5 [json_name = "status"];
+  string ack_id = 6 [json_name = "ack_id"];
+}
+
+message ControlMessage {
+  // config_changed | rotate_credential | upgrade_available | ping
+  string type = 1 [json_name = "type"];
+  string id = 2 [json_name = "id"];
+  int64 config_version = 3 [json_name = "config_version"];
+  string version = 4 [json_name = "version"];
+  int64 server_time_unix = 5 [json_name = "server_time_unix"];
+}

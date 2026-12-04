@@ -1,0 +1,93 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Format
+        run: test -z "$(gofmt -l cmd internal)" || (gofmt -l cmd internal; exit 1)
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race -count=1 ./...
+      - name: Build binaries independently
+        run: |
+          for b in api agent observe; do CGO_ENABLED=0 go build -o /dev/null ./cmd/$b; done
+      - name: Cross-compile agent and CLI
+        run: |
+          for os in linux darwin windows; do
+            GOOS=$os GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/agent ./cmd/observe
+          done
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+          args: --timeout=5m
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: observepilot
+          POSTGRES_PASSWORD: observepilot
+          POSTGRES_DB: observepilot
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U observepilot" --health-interval 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Apply migrations
+        run: go run ./cmd/api migrate
+        env:
+          OBSERVEPILOT_API_STORAGE_POSTGRES_DSN: postgres://observepilot:observepilot@localhost:5432/observepilot?sslmode=disable
+          OBSERVEPILOT_API_AUTH_MODE: dev
+          OBSERVEPILOT_API_AUTH_DEV_TOKEN: ci-dev-token-0123456789
+      - name: Postgres repository tests
+        run: go test -count=1 -tags integration ./internal/platform/infrastructure/persistence/postgres/...
+        env:
+          OBSERVEPILOT_TEST_POSTGRES_DSN: postgres://observepilot:observepilot@localhost:5432/observepilot?sslmode=disable
+
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose
+        run: docker compose -f deployments/docker/docker-compose.yaml config --quiet
+      - name: Validate kustomize
+        run: kubectl kustomize deployments/kubernetes/agent > /dev/null
+      - name: Shell syntax
+        run: sh -n packaging/linux/install-agent.sh && sh -n packaging/darwin/install.sh

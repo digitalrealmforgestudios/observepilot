@@ -1,0 +1,22 @@
+# syntax=docker/dockerfile:1.7
+# ObservePilot Platform API image.
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+ARG VERSION=dev COMMIT=none DATE=unknown
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w \
+      -X github.com/digitalrealmforgestudios/observepilot/internal/shared/buildinfo.Version=${VERSION} \
+      -X github.com/digitalrealmforgestudios/observepilot/internal/shared/buildinfo.Commit=${COMMIT} \
+      -X github.com/digitalrealmforgestudios/observepilot/internal/shared/buildinfo.Date=${DATE}" \
+      -o /out/observepilot-api ./cmd/api
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/observepilot-api /usr/local/bin/observepilot-api
+COPY configs/platform/platform.yaml /etc/observepilot/platform.yaml
+COPY packaging/linux/install-agent.sh /usr/share/observepilot/install-agent.sh
+USER nonroot:nonroot
+EXPOSE 8080 4319 9090
+ENTRYPOINT ["/usr/local/bin/observepilot-api", "--config", "/etc/observepilot/platform.yaml"]
