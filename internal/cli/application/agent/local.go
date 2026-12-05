@@ -30,7 +30,9 @@ func AgentBinary() string {
 // Install downloads and runs the platform's install script on this machine.
 func Install(ctx context.Context, apiURL, token string, stdout, stderr io.Writer) error {
 	switch runtime.GOOS {
-	case "linux", "darwin":
+	case "linux":
+	case "darwin":
+		return fmt.Errorf("automatic install is not supported on macOS; run packaging/darwin/install.sh (see README → Installing agents)")
 	default:
 		return fmt.Errorf("automatic install is not supported on %s; see packaging/windows/install.ps1", runtime.GOOS)
 	}
@@ -62,6 +64,11 @@ func Install(ctx context.Context, apiURL, token string, stdout, stderr io.Writer
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Env = append(os.Environ(), "OBSERVEPILOT_URL="+apiURL, "OBSERVEPILOT_ENROLLMENT_TOKEN="+token)
+	if _, err := exec.LookPath("cosign"); err != nil && os.Getenv("OBSERVEPILOT_SKIP_SIGNATURE") == "" {
+		// The checksum is still verified; only the cosign signature check is skipped.
+		_, _ = fmt.Fprintln(stderr, "cosign not found: verifying the release checksum only (install cosign to also verify the signature)")
+		cmd.Env = append(cmd.Env, "OBSERVEPILOT_SKIP_SIGNATURE=1")
+	}
 	cmd.Stdout, cmd.Stderr, cmd.Stdin = stdout, stderr, os.Stdin
 	return cmd.Run()
 }

@@ -1,8 +1,8 @@
 #!/bin/sh
 # ObservePilot Agent installer for Linux (AGENTS.md §17.1).
 #
-#   curl -fsSL https://observe.example.com/install-agent.sh | \
-#     sudo OBSERVEPILOT_URL=https://observe.example.com OBSERVEPILOT_ENROLLMENT_TOKEN=ope_xxx sh
+#   curl -fsSL https://raw.githubusercontent.com/digitalrealmforgestudios/observepilot/main/packaging/linux/install-agent.sh | \
+#     sudo OBSERVEPILOT_URL=https://api.observe.example.com OBSERVEPILOT_ENROLLMENT_TOKEN=ope_xxx OBSERVEPILOT_SKIP_SIGNATURE=1 sh
 #
 # Environment:
 #   OBSERVEPILOT_URL               Platform API URL (required)
@@ -143,6 +143,7 @@ LockPersonality=true
 StateDirectory=observepilot
 StateDirectoryMode=0700
 ConfigurationDirectory=observepilot
+ConfigurationDirectoryMode=0750
 ReadWritePaths=/var/lib/observepilot
 LimitNOFILE=65536
 MemoryMax=512M
@@ -169,7 +170,9 @@ done
 
 # 8. Start the agent.
 systemctl daemon-reload
-systemctl enable --now observepilot-agent >/dev/null
+systemctl enable observepilot-agent >/dev/null 2>&1
+# restart (not just start) so a re-run upgrades a running agent to the new binary
+systemctl restart observepilot-agent
 sleep 2
 systemctl is-active --quiet observepilot-agent || { journalctl -u observepilot-agent -n 30 --no-pager; die "agent failed to start"; }
 log "ObservePilot agent is running"

@@ -1,0 +1,76 @@
+# Production overrides for deployments/docker/docker-compose.yaml.
+#
+#   cd deployments/docker
+#   cp production/.env.example .env && nano .env
+#   docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml up -d --build
+#
+# Adds Caddy (automatic HTTPS from Let's Encrypt) as the only public entry
+# point and removes every other published port. Requires Docker Compose 2.24+.
+#
+#   https://${OP_DOMAIN}            dashboard
+#   https://api.${OP_DOMAIN}        Platform API (CLI, agents, dashboard backend)
+#   https://ingest.${OP_DOMAIN}     OTLP ingest (agent telemetry)
+#   https://control.${OP_DOMAIN}    gRPC agent control stream
+#   https://auth.${OP_DOMAIN}       Keycloak (single sign-on)
+
+services:
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      OP_DOMAIN: ${OP_DOMAIN:?set OP_DOMAIN in .env}
+      OP_ACME_EMAIL: ${OP_ACME_EMAIL:?set OP_ACME_EMAIL in .env}
+    volumes:
+      - ./production/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api, dashboard, keycloak]
+
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${OP_POSTGRES_PASSWORD:?set OP_POSTGRES_PASSWORD in .env}
+    volumes:
+      # Creates the "keycloak" database on the first start of an empty volume.
+      - ./production/initdb:/docker-entrypoint-initdb.d:ro
+
+  keycloak:
+    command: ["start", "--import-realm", "--http-port=8081"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: observepilot
+      KC_DB_PASSWORD: ${OP_POSTGRES_PASSWORD}
+      KC_HOSTNAME: https://auth.${OP_DOMAIN}
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${OP_KEYCLOAK_ADMIN_PASSWORD:?set OP_KEYCLOAK_ADMIN_PASSWORD in .env}
+      # Placeholders used by production/keycloak/observepilot-realm.json
+      OP_DOMAIN: ${OP_DOMAIN}
+      OP_INITIAL_ADMIN_PASSWORD: ${OP_INITIAL_ADMIN_PASSWORD:?set OP_INITIAL_ADMIN_PASSWORD in .env}
+    volumes:
+      - ./production/keycloak/observepilot-realm.json:/opt/keycloak/data/import/observepilot-realm.json:ro
+    ports: !reset []
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    environment:
+      OBSERVEPILOT_API_HTTP_PUBLIC_URL: https://api.${OP_DOMAIN}
+      OBSERVEPILOT_API_HTTP_CORS_ORIGINS: https://${OP_DOMAIN}
+      OBSERVEPILOT_API_INGEST_PUBLIC_URL: https://ingest.${OP_DOMAIN}
+      OBSERVEPILOT_API_GRPC_PUBLIC_ADDRESS: control.${OP_DOMAIN}:443
+      OBSERVEPILOT_API_AUTH_ISSUER: https://auth.${OP_DOMAIN}/realms/observepilot
+      OBSERVEPILOT_API_AUTH_DISCOVERY_URL: http://keycloak:8081/realms/observepilot
+    ports: !reset []
+
+  dashboard:
+    ports: !reset []
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}

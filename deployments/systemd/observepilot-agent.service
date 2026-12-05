@@ -27,6 +27,7 @@ LockPersonality=true
 StateDirectory=observepilot
 StateDirectoryMode=0700
 ConfigurationDirectory=observepilot
+ConfigurationDirectoryMode=0750
 ReadWritePaths=/var/lib/observepilot
 LimitNOFILE=65536
 MemoryMax=512M

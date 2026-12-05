@@ -34,8 +34,9 @@ EOF
 fi
 if [ -n "$TOKEN" ]; then (umask 077; printf '%s' "$TOKEN" > /usr/local/etc/observepilot/enrollment-token); fi
 
-PLIST=/Library/LaunchDaemons/com.observepilot.agent.plist
-curl -fsSL -o "$PLIST" "$URL/releases/com.observepilot.agent.plist" 2>/dev/null || \
-  /usr/local/bin/observe-agent service install --config /usr/local/etc/observepilot/agent.yaml
-[ -f "$PLIST" ] && { chown root:wheel "$PLIST"; chmod 0644 "$PLIST"; launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST"; }
+# Register the launchd daemon (idempotent) and start it.
+CONF=/usr/local/etc/observepilot/agent.yaml
+/usr/local/bin/observe-agent service stop --config "$CONF" >/dev/null 2>&1 || true
+/usr/local/bin/observe-agent service install --config "$CONF" >/dev/null 2>&1 || true
+/usr/local/bin/observe-agent service start --config "$CONF"
 echo "ObservePilot agent installed. Status: sudo observe-agent status --config /usr/local/etc/observepilot/agent.yaml"

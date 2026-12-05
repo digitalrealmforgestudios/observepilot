@@ -1,0 +1,32 @@
+# Caddy terminates TLS (certificates from Let's Encrypt are issued
+# automatically once DNS points to this server) and routes to the services.
+{
+	email {$OP_ACME_EMAIL}
+}
+
+{$OP_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy dashboard:3000
+}
+
+api.{$OP_DOMAIN} {
+	reverse_proxy api:8080 {
+		flush_interval -1 # stream Server-Sent Events (live log tail)
+	}
+}
+
+ingest.{$OP_DOMAIN} {
+	request_body {
+		max_size 32MB
+	}
+	reverse_proxy api:4319
+}
+
+control.{$OP_DOMAIN} {
+	# gRPC agent control stream (HTTP/2 cleartext to the API container).
+	reverse_proxy h2c://api:9090
+}
+
+auth.{$OP_DOMAIN} {
+	reverse_proxy keycloak:8081
+}

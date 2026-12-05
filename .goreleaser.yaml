@@ -78,6 +78,8 @@ signs:
 nfpms:
   - id: agent-packages
     package_name: observepilot-agent
+    # observepilot-agent_0.1.1_linux_amd64.deb / .rpm (stable names used by the README)
+    file_name_template: "{{ .PackageName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}"
     ids: [observe-agent]
     vendor: ObservePilot
     homepage: https://github.com/digitalrealmforgestudios/observepilot

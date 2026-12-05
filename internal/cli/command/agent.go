@@ -44,7 +44,7 @@ func agentCmd(a *App) *cobra.Command {
 				}
 			}
 			if printOnly {
-				fmt.Printf("curl -fsSL %s/install-agent.sh | sudo OBSERVEPILOT_URL=%s OBSERVEPILOT_ENROLLMENT_TOKEN=%s sh\n", a.cfg.APIURL, a.cfg.APIURL, token)
+				fmt.Printf("curl -fsSL %s/install-agent.sh | sudo OBSERVEPILOT_URL=%s OBSERVEPILOT_ENROLLMENT_TOKEN=%s OBSERVEPILOT_SKIP_SIGNATURE=1 sh\n", strings.TrimRight(a.cfg.APIURL, "/"), strings.TrimRight(a.cfg.APIURL, "/"), token)
 				return nil
 			}
 			return agentlocal.Install(ctx(cmd), a.cfg.APIURL, token, os.Stdout, os.Stderr)

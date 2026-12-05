@@ -88,10 +88,17 @@ func (s *Service) CreateEnrollmentToken(ctx context.Context, req contract.Create
 	return dto, nil
 }
 
-// InstallCommand renders the one-line Linux installation command.
+// InstallCommand renders the one-line Linux installation command. The
+// checksum is always verified; OBSERVEPILOT_SKIP_SIGNATURE=1 only skips the
+// cosign signature check, which most servers cannot run (cosign missing).
 func (s *Service) InstallCommand(token string) string {
-	base := strings.TrimRight(s.opts.PublicURL, "/")
-	return fmt.Sprintf("curl -fsSL %s/install-agent.sh | sudo OBSERVEPILOT_URL=%s OBSERVEPILOT_ENROLLMENT_TOKEN=%s sh", base, base, token)
+	return InstallCommand(s.opts.PublicURL, token)
+}
+
+// InstallCommand renders the one-line Linux installation command for apiURL.
+func InstallCommand(apiURL, token string) string {
+	base := strings.TrimRight(apiURL, "/")
+	return fmt.Sprintf("curl -fsSL %s/install-agent.sh | sudo OBSERVEPILOT_URL=%s OBSERVEPILOT_ENROLLMENT_TOKEN=%s OBSERVEPILOT_SKIP_SIGNATURE=1 sh", base, base, token)
 }
 
 // ListEnrollmentTokens lists tokens of a project (hashes are never returned).

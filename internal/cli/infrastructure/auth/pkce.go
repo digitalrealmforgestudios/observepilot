@@ -19,6 +19,9 @@ import (
 	"golang.org/x/oauth2"
 )
 
+// CallbackPort is the preferred loopback port for the OAuth redirect.
+const CallbackPort = "18765"
+
 // Result of a successful login.
 type Result struct {
 	Token  *oauth2.Token
@@ -31,9 +34,14 @@ func Login(ctx context.Context, issuer, clientID string, openBrowser bool, print
 	if err != nil {
 		return nil, fmt.Errorf("discover %s: %w", issuer, err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// A fixed loopback port lets identity providers register an exact
+	// redirect URI (http://127.0.0.1:18765/callback); fall back to a random
+	// port if it is busy (requires a wildcard redirect URI on the IdP).
+	ln, err := net.Listen("tcp", "127.0.0.1:"+CallbackPort)
 	if err != nil {
-		return nil, err
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return nil, err
+		}
 	}
 	defer ln.Close()
 	redirect := fmt.Sprintf("http://127.0.0.1:%d/callback", ln.Addr().(*net.TCPAddr).Port)

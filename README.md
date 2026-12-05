@@ -7,7 +7,7 @@
 Self-hosted infrastructure observability for servers, Docker, Kubernetes and the services running on them —
 built on OpenTelemetry, VictoriaMetrics and Loki.
 
-[Features](#features) · [Quick start](#quick-start) · [Install agents](#installing-agents-on-your-servers) · [CLI](#cli) · [Architecture](#architecture) · [Docs](#documentation)
+[Features](#features) · [Quick start](#quick-start) · [Production](#production-installation) · [CLI](#cli) · [Architecture](#architecture) · [Docs](#documentation)
 
 </div>
 
@@ -24,8 +24,13 @@ built on OpenTelemetry, VictoriaMetrics and Loki.
   - [Linux](#linux)
   - [Windows](#windows)
   - [Open the dashboard](#open-the-dashboard)
-- [Running the full stack (Docker Compose)](#running-the-full-stack-docker-compose)
-- [Installing agents on your servers](#installing-agents-on-your-servers)
+- [Production installation](#production-installation)
+  - [1. Platform (monitoring server)](#1-platform-monitoring-server)
+  - [2. CLI (your workstation)](#2-cli-your-workstation)
+  - [3. Agents (every monitored server)](#3-agents-every-monitored-server)
+  - [Updating](#updating)
+  - [Agent-only mode](#agent-only-mode-no-platform-yet)
+  - [Evaluating locally with Docker Compose](#evaluating-locally-with-docker-compose)
 - [CLI](#cli)
 - [Configuration](#configuration)
 - [Ports](#ports)
@@ -106,12 +111,12 @@ the storage backends. Details: [docs/architecture/overview.md](docs/architecture
 
 The quick start runs **everything on your own machine with no external services**: the Platform API uses
 in-memory storage and a development token, and an agent monitors the machine you are working on. It is the
-fastest way to see ObservePilot working. For a production-like setup see
-[Running the full stack](#running-the-full-stack-docker-compose).
+fastest way to see ObservePilot working. For real servers see
+[Production installation](#production-installation).
 
 > [!NOTE]
 > In quick-start mode, inventory, agent management and alerts work fully. Metric charts and log search
-> need VictoriaMetrics and Loki — start the [full stack](#running-the-full-stack-docker-compose) for those.
+> need VictoriaMetrics and Loki — see [Evaluating locally with Docker Compose](#evaluating-locally-with-docker-compose).
 > Data is lost when the API stops.
 
 ### Prerequisites
@@ -344,99 +349,318 @@ Open <http://localhost:3000> and sign in with the development token `dev-token-c
 
 ---
 
-## Running the full stack (Docker Compose)
+## Production installation
 
-The Compose file starts the complete platform: PostgreSQL, Redis, VictoriaMetrics, Loki, the OpenTelemetry
-Collector, Keycloak (single sign-on), the Platform API and the dashboard. It works the same on macOS,
-Linux and Windows (Docker Desktop).
+A production deployment has three parts. Install them in this order:
 
-```bash
-git clone https://github.com/digitalrealmforgestudios/observepilot.git
-cd observepilot
-docker compose -f deployments/docker/docker-compose.yaml up -d --build
+| # | What | Where | How |
+|---|---|---|---|
+| 1 | **Platform** — Platform API, dashboard, Keycloak, PostgreSQL, Redis, VictoriaMetrics, Loki, OpenTelemetry Collector, Caddy (HTTPS) | one Linux server ("monitoring server") | Docker Compose |
+| 2 | **CLI** (`observe`) | your workstation — macOS, Linux or Windows | download from GitHub Releases |
+| 3 | **Agent** (`observe-agent`) | every server you want to monitor — Linux, macOS, Windows, Kubernetes | installer / package from GitHub Releases |
+
+```text
+ server-01 ─┐
+ server-02 ─┤  observe-agent (outbound HTTPS only)    ┌───────────────────────────┐
+ server-03 ─┼───────────────────────────────────────▶ │ Monitoring server         │ ◀── browser (dashboard)
+   …        │                                         │ Docker Compose + Caddy    │ ◀── observe CLI
+ server-N  ─┘                                         └───────────────────────────┘
 ```
 
-| URL | What |
-|---|---|
-| <http://localhost:3000> | Dashboard |
-| <http://localhost:8080> | Platform API (point agents and the CLI here) |
-| <http://localhost:8081> | Keycloak — first login `admin` / `change-me-now` (you will be asked to change it) |
+All servers report to the same platform, so you watch every server from one dashboard. Monitored servers
+need **no inbound ports**.
 
-Sign in to the dashboard or run `observe login --api-url http://localhost:8080` (opens your browser).
-The first user becomes owner of the `default` organization.
+> [!IMPORTANT]
+> The CLI and agent installers download binaries from
+> [GitHub Releases](https://github.com/digitalrealmforgestudios/observepilot/releases). They need at least
+> one published release (see [Releasing](#releasing)).
 
-Ports already in use? Override them, e.g. `OP_API_PORT=18080 OP_DASHBOARD_PORT=13000 docker compose … up -d`.
-Optional profiles: `--profile traces` (Tempo), `--profile archive` (MinIO), `--profile grafana`.
+### 1. Platform (monitoring server)
 
-Stop with `docker compose -f deployments/docker/docker-compose.yaml down` (add `-v` to delete data).
+#### 1.1 Requirements
+
+- A Linux server (Ubuntu 22.04/24.04 or Debian 12 recommended) with a public IP.
+  Sizing for up to ~25 monitored servers: **4 vCPU, 8 GB RAM, 50 GB SSD** (logs use most of the disk).
+- A domain. Create five DNS **A** records pointing to the server — the examples use `observe.example.com`:
+
+  | Record | Used for |
+  |---|---|
+  | `observe.example.com` | dashboard |
+  | `api.observe.example.com` | Platform API (CLI, agents) |
+  | `ingest.observe.example.com` | agent telemetry (OTLP) |
+  | `control.observe.example.com` | agent control stream (gRPC) |
+  | `auth.observe.example.com` | Keycloak sign-in |
+
+- Ports **80** and **443** open to the internet (Let's Encrypt certificates are issued automatically).
+
+#### 1.2 Install Docker and download ObservePilot
+
+```bash
+# Docker Engine + Compose plugin
+curl -fsSL https://get.docker.com | sudo sh
+docker compose version        # must be v2.24 or newer
+
+# Firewall: SSH, HTTP, HTTPS only
+sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw --force enable
+
+# ObservePilot (use a release tag, e.g. v0.1.0, for reproducible installs)
+sudo git clone --branch v0.1.0 https://github.com/digitalrealmforgestudios/observepilot.git /opt/observepilot
+cd /opt/observepilot/deployments/docker
+```
+
+#### 1.3 Configure
+
+```bash
+sudo cp production/.env.example .env
+sudo chmod 600 .env
+sudo nano .env
+```
+
+Fill in every value. Generate the passwords with `openssl rand -hex 24`:
+
+| Variable | Example | Meaning |
+|---|---|---|
+| `OP_DOMAIN` | `observe.example.com` | base domain from step 1.1 |
+| `OP_ACME_EMAIL` | `ops@example.com` | Let's Encrypt registration e-mail |
+| `OP_POSTGRES_PASSWORD` | random | PostgreSQL password |
+| `OP_KEYCLOAK_ADMIN_PASSWORD` | random | Keycloak console admin (`https://auth.<domain>/admin`, user `admin`) |
+| `OP_INITIAL_ADMIN_PASSWORD` | random | first password of the ObservePilot user `admin` (changed at first sign-in) |
+| `OP_METRICS_RETENTION` | `30d` | metrics retention |
+
+#### 1.4 Start
+
+```bash
+sudo docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml up -d --build
+sudo docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml ps
+```
+
+The first start builds the API and dashboard images (5–10 minutes). Keycloak needs about a minute before
+sign-in works.
+
+#### 1.5 Verify
+
+```bash
+curl -s https://api.observe.example.com/healthz     # {"status":"ok",...}
+curl -s https://api.observe.example.com/readyz      # every check "ok"
+```
+
+If something fails, read the logs:
+
+```bash
+sudo docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml logs --tail=100 caddy api keycloak otel-collector
+```
+
+#### 1.6 First sign-in
+
+1. Open `https://observe.example.com` → **Sign in with Keycloak**.
+2. User `admin`, password = `OP_INITIAL_ADMIN_PASSWORD`. You are asked to set a new password.
+3. The **first user to sign in becomes owner** of the `default` organization.
+4. Add more users in the Keycloak console (`https://auth.observe.example.com/admin`, realm `observepilot`).
+   New users join the `default` organization as viewers; owners can change roles.
+
+> The platform can also run on macOS or Windows with Docker Desktop using the same commands, but a Linux
+> server is recommended for production (public HTTPS, always on).
 
 ---
 
-## Installing agents on your servers
+### 2. CLI (your workstation)
 
-1. Create a one-time enrollment token (valid for one hour, single use):
+Replace `amd64` with `arm64` on ARM machines (Apple Silicon Macs are `arm64`).
 
-   ```bash
-   observe server register
-   ```
+**macOS**
 
-   or use **Agents → Install an agent** in the dashboard.
+```bash
+ARCH=$(uname -m | sed 's/x86_64/amd64/')            # arm64 or amd64
+curl -fsSL -o /tmp/observe.tar.gz \
+  https://github.com/digitalrealmforgestudios/observepilot/releases/latest/download/observe_darwin_${ARCH}.tar.gz
+tar -xzf /tmp/observe.tar.gz -C /tmp observe
+sudo install -m 0755 /tmp/observe /usr/local/bin/observe
+observe --version
+```
 
-2. Run the installer for the server's operating system. Replace `PLATFORM_URL` with the address of your
-   Platform API (for example `https://observe.mycompany.com` or `http://10.0.0.5:8080`) and `ope_xxx` with
-   the token.
+**Linux**
 
-**Linux** (systemd — Ubuntu, Debian, RHEL, Rocky, Fedora, Amazon Linux, …):
+```bash
+ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+curl -fsSL -o /tmp/observe.tar.gz \
+  https://github.com/digitalrealmforgestudios/observepilot/releases/latest/download/observe_linux_${ARCH}.tar.gz
+tar -xzf /tmp/observe.tar.gz -C /tmp observe
+sudo install -m 0755 /tmp/observe /usr/local/bin/observe
+observe --version
+```
+
+**Windows** (PowerShell **as Administrator**)
+
+```powershell
+$dir = "C:\Program Files\ObservePilot"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Invoke-WebRequest https://github.com/digitalrealmforgestudios/observepilot/releases/latest/download/observe_windows_amd64.zip -OutFile "$env:TEMP\observe.zip"
+Expand-Archive "$env:TEMP\observe.zip" -DestinationPath $dir -Force
+[Environment]::SetEnvironmentVariable("Path", $env:Path + ";$dir", "Machine")
+# open a new PowerShell window, then:
+observe --version
+```
+
+**Sign in** (all platforms) — opens your browser for Keycloak:
+
+```bash
+observe login --api-url https://api.observe.example.com
+observe context set --api-url https://api.observe.example.com
+observe whoami
+```
+
+---
+
+### 3. Agents (every monitored server)
+
+#### 3.1 Create an enrollment token per server
+
+Each server needs its own token. Tokens are single-use and valid for one hour.
+
+```bash
+observe server register              # prints the token (ope_…) and an install command
+```
+
+or in the dashboard: **Agents → Install an agent → Generate token**.
+
+For many servers at once:
+
+```bash
+for i in $(seq 1 10); do observe server register --description "server-$i" -o plain | cut -f2; done > tokens.txt
+```
+
+In the commands below replace `ope_xxx` with the token and `https://api.observe.example.com` with your API URL.
+
+#### 3.2 Linux
+
+Supported: Ubuntu, Debian, RHEL, Rocky, Alma, Fedora, Amazon Linux (systemd, amd64 / arm64 / armv7).
+
+**Option A — one-line installer (recommended):**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/digitalrealmforgestudios/observepilot/main/packaging/linux/install-agent.sh | \
-  sudo OBSERVEPILOT_URL=PLATFORM_URL OBSERVEPILOT_ENROLLMENT_TOKEN=ope_xxx sh
+  sudo OBSERVEPILOT_URL=https://api.observe.example.com \
+       OBSERVEPILOT_ENROLLMENT_TOKEN=ope_xxx \
+       OBSERVEPILOT_SKIP_SIGNATURE=1 sh
 ```
 
-The installer detects the architecture, downloads the agent from
-[GitHub Releases](https://github.com/digitalrealmforgestudios/observepilot/releases), verifies the SHA-256 checksum and
-the cosign signature, creates a dedicated non-root `observepilot` user, installs a hardened systemd service
-and starts it. Useful options (environment variables):
+The installer downloads the release for your architecture, verifies the SHA-256 checksum, creates the
+non-root `observepilot` user, writes `/etc/observepilot/agent.yaml`, installs a hardened systemd service and
+starts it. Options:
 
 | Variable | Purpose |
 |---|---|
-| `OBSERVEPILOT_VERSION=1.2.0` | install a specific version (default: latest release) |
-| `OBSERVEPILOT_PROFILES=docker,logs,full-host` | grant extra access — see [capability profiles](docs/agent/capability-profiles.md) |
-| `OBSERVEPILOT_SKIP_SIGNATURE=1` | rely on the checksum only when `cosign` is not installed |
+| `OBSERVEPILOT_VERSION=0.1.0` | install a specific version (default: latest) |
+| `OBSERVEPILOT_PROFILES=docker,logs,full-host` | extra access — see [capability profiles](docs/agent/capability-profiles.md); `docker` is enabled automatically when a `docker` group exists |
+| `OBSERVEPILOT_SKIP_SIGNATURE=1` | verify the checksum only. Omit it if [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) is installed to also verify the release signature |
 
-**macOS** (launchd):
+**Option B — `.deb` / `.rpm` package:** download `observepilot-agent_*_linux_<arch>.deb` (or `.rpm`) from the
+[release page](https://github.com/digitalrealmforgestudios/observepilot/releases/latest), then:
+
+```bash
+sudo apt install ./observepilot-agent_*_linux_amd64.deb      # Debian/Ubuntu
+# sudo dnf install ./observepilot-agent_*_linux_amd64.rpm    # RHEL/Fedora
+
+# point the packaged config at your platform
+sudo sed -i 's#^  url: .*#  url: https://api.observe.example.com#' /etc/observepilot/agent.yaml
+grep -A3 '^platform:' /etc/observepilot/agent.yaml        # url + enrollment_token_file
+
+printf '%s' 'ope_xxx' | sudo tee /etc/observepilot/enrollment-token >/dev/null
+sudo chown observepilot /etc/observepilot/enrollment-token && sudo chmod 0400 /etc/observepilot/enrollment-token
+sudo systemctl daemon-reload && sudo systemctl enable --now observepilot-agent
+```
+
+**Check:**
+
+```bash
+systemctl status observepilot-agent --no-pager
+journalctl -u observepilot-agent -n 30 --no-pager      # look for "agent enrolled" and "control stream connected"
+sudo observe-agent status --config /etc/observepilot/agent.yaml
+```
+
+#### 3.3 macOS
+
+Runs as a launchd daemon (Intel and Apple Silicon):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/digitalrealmforgestudios/observepilot/main/packaging/darwin/install.sh | \
-  sudo OBSERVEPILOT_URL=PLATFORM_URL OBSERVEPILOT_ENROLLMENT_TOKEN=ope_xxx sh
+  sudo OBSERVEPILOT_URL=https://api.observe.example.com OBSERVEPILOT_ENROLLMENT_TOKEN=ope_xxx sh
 ```
 
-**Windows** (Windows Service — run PowerShell **as Administrator**):
+Configuration: `/usr/local/etc/observepilot/agent.yaml`. Logs: `/usr/local/var/log/observepilot-agent.err.log`.
+
+```bash
+sudo observe-agent status --config /usr/local/etc/observepilot/agent.yaml
+```
+
+#### 3.4 Windows
+
+Runs as the `observepilot-agent` Windows service. In PowerShell **as Administrator**:
 
 ```powershell
-Invoke-WebRequest https://raw.githubusercontent.com/digitalrealmforgestudios/observepilot/main/packaging/windows/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Url PLATFORM_URL -Token ope_xxx
+Invoke-WebRequest https://raw.githubusercontent.com/digitalrealmforgestudios/observepilot/main/packaging/windows/install.ps1 -OutFile "$env:TEMP\install.ps1"
+powershell -ExecutionPolicy Bypass -File "$env:TEMP\install.ps1" -Url https://api.observe.example.com -Token ope_xxx
+Get-Service observepilot-agent
 ```
 
-**Kubernetes** (node agent DaemonSet + cluster collector Deployment, read-only RBAC):
+Configuration: `C:\ProgramData\ObservePilot\agent.yaml`. Logs: Windows Event Viewer → Application.
+
+#### 3.5 Kubernetes
+
+Node agent DaemonSet + cluster collector Deployment with read-only RBAC:
 
 ```bash
 git clone https://github.com/digitalrealmforgestudios/observepilot.git && cd observepilot
-# edit deployments/kubernetes/agent/config.yaml: two enrollment tokens + your PLATFORM_URL
+# edit deployments/kubernetes/agent/config.yaml: two enrollment tokens + platform.url
 kubectl apply -k deployments/kubernetes/agent
+kubectl -n observepilot get pods
 ```
 
-After a few seconds the server appears in `observe server list` and in the dashboard. Check an agent with:
+#### 3.6 Verify from the platform
 
 ```bash
-observe agent status                 # all agents
+observe server list                  # every enrolled server, online / offline
 observe agent status <agent-id>      # collectors and capability coverage
 observe diagnose server <server>     # heartbeat, collector errors, permissions, buffer
 ```
 
-> [!IMPORTANT]
-> The installers download binaries from GitHub Releases, so they require at least one published release
-> (created by pushing a `v*` tag — see [Releasing](#releasing)).
+New servers appear in the dashboard within seconds; metric charts fill in after one or two minutes.
+
+---
+
+### Updating
+
+| Component | How |
+|---|---|
+| Platform | `cd /opt/observepilot && sudo git fetch --tags && sudo git checkout <new-tag> && cd deployments/docker && sudo docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml up -d --build` |
+| Agent (Linux) | re-run the installer with `OBSERVEPILOT_VERSION=<new>` (no token needed — the agent keeps its identity) |
+| Agent (fleet) | `observe agent upgrade <agent-id> <version>` for agents with `upgrade.enabled: true` |
+| CLI | download the new release as in step 2 |
+
+### Agent-only mode (no platform yet)
+
+The agent also runs without a platform: it discovers and collects locally, buffers telemetry on disk
+(bounded by `buffer.max_bytes`) and sends it once a token is configured. Install it with the Linux package
+(option B) or the installer (option A) but **without** an enrollment token — no network connection is made
+until a token exists. Inspect it locally:
+
+```bash
+curl -s 127.0.0.1:8790/status | jq '.status.collectors[] | "\(.state) \(.name)"'
+curl -s 127.0.0.1:8790/inventory | jq -r '.[].type' | sort | uniq -c
+```
+
+### Evaluating locally with Docker Compose
+
+To try the full stack on a laptop (no domain, no HTTPS):
+
+```bash
+git clone https://github.com/digitalrealmforgestudios/observepilot.git && cd observepilot
+docker compose -f deployments/docker/docker-compose.yaml up -d --build
+```
+
+Dashboard <http://localhost:3000> · API <http://localhost:8080> · Keycloak <http://localhost:8081>
+(user `admin` / `change-me-now`). Override busy ports with `OP_API_PORT`, `OP_DASHBOARD_PORT`,
+`OP_KEYCLOAK_PORT`. Stop with `docker compose -f deployments/docker/docker-compose.yaml down`.
 
 ---
 
@@ -490,7 +714,8 @@ Agent collectors and intervals can also be changed centrally at runtime (`observ
 | 3000 | Dashboard | inbound to the platform |
 | 8790 | Agent local health endpoint (`127.0.0.1` only) | local only |
 
-Monitored servers only need **outbound** access to 8080, 4319 and 9090 (or your TLS load balancer).
+In the [production setup](#production-installation) these sit behind Caddy and only **443** is public
+(`api.`, `ingest.`, `control.` subdomains). Monitored servers only need **outbound** HTTPS to the platform.
 
 ## Security model
 
@@ -555,9 +780,34 @@ More in [docs/development](docs/development/README.md).
 
 ### Releasing
 
-Pushing a tag such as `v1.0.0` runs the [release workflow](.github/workflows/release.yml): GoReleaser builds
-the binaries for all platforms, deb / rpm packages and container images, writes `checksums.txt` and signs
-everything with cosign. The installers above download from these releases.
+Releases follow [Semantic Versioning](https://semver.org/) (`vMAJOR.MINOR.PATCH`). Pushing a tag runs the
+[release workflow](.github/workflows/release.yml): GoReleaser builds the binaries for every platform, the
+deb / rpm packages and the container images (`ghcr.io/digitalrealmforgestudios/observepilot-{api,agent,dashboard}`),
+writes `checksums.txt` and signs it with cosign (keyless). The installers download from these releases.
+
+1. **Make sure `main` is green.** The [CI workflow](.github/workflows/ci.yml) must pass, including
+   `golangci-lint` and `release-dry-run` (a GoReleaser snapshot build that checks every installer asset exists).
+   Locally: `make lint test`.
+2. **Tag and push** (annotated tag, from an up-to-date `main`):
+
+   ```bash
+   git switch main && git pull --ff-only
+   git tag -a v0.1.1 -m "v0.1.1"
+   git push origin v0.1.1
+   ```
+
+3. **Wait for the `release` workflow** (Actions tab, ~10–15 min). If it fails, fix the cause on `main`, then
+   delete the release (if one was created) and the tag, and tag again:
+
+   ```bash
+   git push --delete origin v0.1.1 && git tag -d v0.1.1
+   ```
+
+4. **Check the release page**: `checksums.txt`, `checksums.txt.sig/.pem`, `observe-agent_<os>_<arch>`,
+   `observe_<os>_<arch>`, `observepilot-agent_<version>_linux_<arch>.deb/.rpm`.
+5. **First release only:** in *GitHub → Packages*, set the three container images to **Public** so servers can
+   pull them without logging in to ghcr.io.
+6. **Smoke test** on a fresh Linux server with the [one-line installer](#32-linux).
 
 ## Documentation
 
