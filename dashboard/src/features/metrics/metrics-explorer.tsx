@@ -1,36 +1,85 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { History, Play } from "lucide-react";
-import { useMetricQuery } from "@/hooks/use-metric-query";
+import { Activity, BarChart3, Eye, EyeOff, History, LineChart, Play, Plus, Trash2 } from "lucide-react";
+import { MetricPanel, defaultName } from "@/components/panels/panel";
 import { PageHeader } from "@/components/layouts/app-shell";
-import { TimeSeriesChart } from "@/components/charts/time-series-chart";
-import { TimeRange, rangeSeconds } from "@/components/filters/time-range";
-import { Button, Card, CardContent, CardHeader, CardTitle, ErrorBox, Input, Select, Textarea } from "@/components/ui";
-import { labelsToString } from "@/lib/utils";
+import { Button, Kbd, Segmented, Select, Textarea } from "@/components/ui";
+import type { Unit } from "@/lib/units";
+import { cn } from "@/lib/utils";
 
-const PRESETS: Record<string, string> = {
-  "CPU by host": "avg by (host_name) (system_cpu_busy)",
-  "Memory by host": "max by (host_name) (system_memory_utilization)",
-  "Disk usage by mountpoint": "max by (host_name, mountpoint) (system_filesystem_utilization)",
-  "Network RX by host": 'sum by (host_name) (rate(system_network_io{direction="receive"}[5m]))',
-  "Container CPU": "sum by (container_name) (container_cpu_utilization)",
-  "Container memory": "sum by (container_name) (container_memory_usage)",
-  "Failed services": "sum by (host_name, service_name) (system_service_failed) > 0",
-  "Pod restarts (1h)": "sum by (k8s_namespace_name, k8s_pod_name) (increase(k8s_pod_restarts[1h])) > 0",
-  "Agent queue size": "max by (host_name) (observepilot_agent_queue_items)",
-};
+const PRESETS: { group: string; items: { name: string; query: string; unit: Unit }[] }[] = [
+  {
+    group: "Host",
+    items: [
+      { name: "CPU busy by server", query: "avg by (host_name) (system_cpu_busy)", unit: "percent" },
+      { name: "CPU time by mode", query: 'avg by (state) (system_cpu_utilization{state!="idle"})', unit: "percent" },
+      { name: "Load average (1m)", query: "max by (host_name) (system_cpu_load_average_1m)", unit: "number" },
+      { name: "Memory used", query: "max by (host_name) (system_memory_utilization)", unit: "percent" },
+      { name: "Disk usage by mount", query: "max by (host_name, mountpoint) (system_filesystem_utilization)", unit: "percent" },
+      { name: "Network receive", query: 'sum by (host_name) (rate(system_network_io{direction="receive",device!~"lo|lo0"}[5m]))', unit: "bits" },
+      { name: "Disk write throughput", query: 'sum by (host_name) (rate(system_disk_io{direction="write"}[5m]))', unit: "bytesRate" },
+      { name: "TCP connections by state", query: 'sum by (state) (system_network_connections{protocol="tcp"})', unit: "count" },
+    ],
+  },
+  {
+    group: "Containers",
+    items: [
+      { name: "Container CPU", query: "topk(10, sum by (container_name) (container_cpu_utilization))", unit: "percent" },
+      { name: "Container memory", query: "topk(10, sum by (container_name) (container_memory_usage))", unit: "bytes" },
+      { name: "Container restarts (1h)", query: "sum by (container_name) (increase(container_restarts[1h])) > 0", unit: "count" },
+    ],
+  },
+  {
+    group: "Services & processes",
+    items: [
+      { name: "Failed services", query: "sum by (host_name, service_name) (system_service_failed) > 0", unit: "count" },
+      { name: "Top processes by CPU", query: "topk(10, sum by (host_name, process_executable_name) (process_cpu_utilization))", unit: "percent" },
+    ],
+  },
+  {
+    group: "Kubernetes",
+    items: [
+      { name: "Pod restarts (1h)", query: "sum by (k8s_namespace_name, k8s_pod_name) (increase(k8s_pod_restarts[1h])) > 0", unit: "count" },
+      { name: "Pod CPU (cores)", query: "topk(10, sum by (k8s_namespace_name, k8s_pod_name) (k8s_pod_cpu_usage))", unit: "number" },
+    ],
+  },
+  {
+    group: "Agents",
+    items: [
+      { name: "Agent queue size", query: "max by (host_name) (observepilot_agent_queue_bytes)", unit: "bytes" },
+      { name: "Agent CPU", query: "max by (host_name) (observepilot_agent_cpu_utilization) / 100", unit: "percent" },
+    ],
+  },
+];
+
+const UNITS: { id: Unit; label: string }[] = [
+  { id: "number", label: "Number" },
+  { id: "percent", label: "Percent (0–1)" },
+  { id: "bytes", label: "Bytes" },
+  { id: "bytesRate", label: "Bytes/s" },
+  { id: "bits", label: "Bits/s (from bytes/s)" },
+  { id: "ops", label: "Ops/s" },
+  { id: "latency", label: "Seconds (latency)" },
+  { id: "seconds", label: "Duration" },
+  { id: "count", label: "Count" },
+];
+
+interface Q {
+  id: string;
+  text: string;
+  enabled: boolean;
+}
 
 const HISTORY_KEY = "observepilot.metricHistory";
+const LETTERS = ["A", "B", "C", "D"];
 
 export function MetricsExplorer() {
-  const [draft, setDraft] = useState(PRESETS["CPU by host"]);
-  const [query, setQuery] = useState(draft);
-  const [range, setRange] = useState("1h");
-  const [compare, setCompare] = useState("");
+  const [queries, setQueries] = useState<Q[]>([{ id: "A", text: PRESETS[0].items[0].query, enabled: true }]);
+  const [applied, setApplied] = useState<Q[]>(queries);
+  const [unit, setUnit] = useState<Unit>("percent");
+  const [viz, setViz] = useState<"lines" | "area" | "stacked" | "bars">("lines");
   const [history, setHistory] = useState<string[]>([]);
-  const main = useMetricQuery(query, rangeSeconds(range));
-  const cmp = useMetricQuery(compare, rangeSeconds(range), { enabled: !!compare });
 
   useEffect(() => {
     try {
@@ -40,9 +89,10 @@ export function MetricsExplorer() {
     }
   }, []);
 
-  function run() {
-    setQuery(draft.trim());
-    const h = [draft.trim(), ...history.filter((x) => x !== draft.trim())].slice(0, 20);
+  function run(next = queries) {
+    const clean = next.map((q) => ({ ...q, text: q.text.trim() })).filter((q) => q.text);
+    setApplied(clean);
+    const h = [...clean.map((q) => q.text), ...history.filter((x) => !clean.some((q) => q.text === x))].slice(0, 25);
     setHistory(h);
     try {
       localStorage.setItem(HISTORY_KEY, JSON.stringify(h));
@@ -51,80 +101,157 @@ export function MetricsExplorer() {
     }
   }
 
+  const update = (id: string, patch: Partial<Q>) => setQueries((qs) => qs.map((q) => (q.id === id ? { ...q, ...patch } : q)));
+  const active = applied.filter((q) => q.enabled);
+  const multi = active.length > 1;
+
   return (
     <div>
-      <PageHeader title="Metrics explorer" description="MetricsQL / PromQL over VictoriaMetrics, automatically scoped to your organization by the Platform API." actions={<TimeRange value={range} onChange={setRange} />} />
-      <Card>
-        <CardContent className="space-y-3">
-          <div className="flex flex-wrap gap-2">
-            <Select onChange={(e) => e.target.value && setDraft(PRESETS[e.target.value])} defaultValue="" aria-label="Presets">
-              <option value="">Presets…</option>
-              {Object.keys(PRESETS).map((k) => (
-                <option key={k}>{k}</option>
-              ))}
-            </Select>
-            <Select onChange={(e) => e.target.value && setDraft(e.target.value)} defaultValue="" aria-label="History">
-              <option value="">Query history…</option>
-              {history.map((h) => (
-                <option key={h} value={h}>
-                  {h.slice(0, 80)}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <Textarea
-            rows={3}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) run();
-            }}
-            aria-label="Query"
-          />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={run}>
-              <Play className="h-4 w-4" /> Run query
-            </Button>
-            <span className="text-xs text-muted-foreground">⌘/Ctrl + Enter</span>
-            <Input placeholder="Compare with another query (optional)" value={compare} onChange={(e) => setCompare(e.target.value)} className="ml-auto max-w-md" />
-          </div>
-        </CardContent>
-      </Card>
-
-      <div className="mt-4 space-y-4">
-        {main.error && <ErrorBox error={main.error} />}
-        <Card>
-          <CardHeader>
-            <CardTitle className="font-mono text-xs">{query}</CardTitle>
-            <span className="text-xs text-muted-foreground">{main.data?.series.length ?? 0} series</span>
-          </CardHeader>
-          <CardContent className="p-2">{main.isLoading ? <div className="h-80 animate-pulse rounded bg-muted" /> : <TimeSeriesChart series={main.data?.series ?? []} height={320} />}</CardContent>
-        </Card>
-        {compare && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="font-mono text-xs">{compare}</CardTitle>
-            </CardHeader>
-            <CardContent className="p-2">{cmp.error ? <ErrorBox error={cmp.error} /> : <TimeSeriesChart series={cmp.data?.series ?? []} height={240} />}</CardContent>
-          </Card>
-        )}
-        {main.data && main.data.series.length > 0 && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <History className="h-4 w-4" /> Latest values
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-1 text-sm">
-              {main.data.series.map((s, i) => (
-                <div key={i} className="flex justify-between gap-4 font-mono text-xs">
-                  <span className="truncate">{labelsToString(s.labels) || "{}"}</span>
-                  <span className="tabular-nums">{s.points.at(-1)?.[1].toPrecision(5)}</span>
+      <PageHeader icon={Activity} title="Metrics explorer" description="MetricsQL / PromQL over VictoriaMetrics, automatically scoped to your organization by the Platform API." />
+      <div className="grid gap-3 xl:grid-cols-[1fr_300px]">
+        <div className="min-w-0 space-y-3">
+          <div className="panel p-3">
+            <div className="space-y-2">
+              {queries.map((q) => (
+                <div key={q.id} className={cn("flex gap-2", !q.enabled && "opacity-50")}>
+                  <div className="flex w-7 shrink-0 flex-col items-center gap-1 pt-1">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-md bg-primary/15 text-xs font-semibold text-primary">{q.id}</span>
+                    <button onClick={() => update(q.id, { enabled: !q.enabled })} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Toggle query" title="Enable / disable">
+                      {q.enabled ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                    </button>
+                    {queries.length > 1 && (
+                      <button
+                        onClick={() => setQueries((qs) => qs.filter((x) => x.id !== q.id))}
+                        className="rounded p-1 text-muted-foreground hover:text-danger"
+                        aria-label="Remove query"
+                        title="Remove"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <Textarea
+                    rows={2}
+                    value={q.text}
+                    onChange={(e) => update(q.id, { text: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault();
+                        run();
+                      }
+                    }}
+                    aria-label={`Query ${q.id}`}
+                    placeholder="e.g. avg by (host_name) (system_cpu_busy)"
+                    spellCheck={false}
+                  />
                 </div>
               ))}
-            </CardContent>
-          </Card>
-        )}
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
+              <Button size="sm" onClick={() => run()}>
+                <Play className="h-3.5 w-3.5" /> Run queries
+              </Button>
+              <span className="text-[11px] text-muted-foreground">
+                <Kbd>⌘</Kbd> / <Kbd>Ctrl</Kbd> + <Kbd>Enter</Kbd>
+              </span>
+              {queries.length < 4 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setQueries((qs) => [...qs, { id: LETTERS.find((l) => !qs.some((q) => q.id === l)) ?? "D", text: "", enabled: true }])}
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add query
+                </Button>
+              )}
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <Segmented
+                  value={viz}
+                  onChange={setViz}
+                  options={[
+                    { id: "lines", label: <LineChart className="h-3.5 w-3.5" /> },
+                    { id: "area", label: "Area" },
+                    { id: "stacked", label: "Stacked" },
+                    { id: "bars", label: <BarChart3 className="h-3.5 w-3.5" /> },
+                  ]}
+                />
+                <Select value={unit} onChange={(e) => setUnit(e.target.value as Unit)} className="h-8 text-xs" aria-label="Unit">
+                  {UNITS.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.label}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            </div>
+          </div>
+
+          {active.length > 0 ? (
+            <MetricPanel
+              key={JSON.stringify(active)}
+              title={active.length === 1 ? active[0].text : `${active.length} queries`}
+              queries={active.map((q) => ({ query: q.text, name: multi ? (l: Record<string, string>) => `${q.id}: ${defaultName(l)}` : undefined }))}
+              unit={unit}
+              height={380}
+              legend="table"
+              stacked={viz === "stacked"}
+              area={viz === "area" || viz === "stacked" ? true : viz === "lines" ? false : undefined}
+              type={viz === "bars" ? "bar" : "line"}
+            />
+          ) : (
+            <div className="panel flex h-60 items-center justify-center text-sm text-muted-foreground">Enter a query and press Run.</div>
+          )}
+        </div>
+
+        <aside className="space-y-3">
+          <div className="panel p-3">
+            <div className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Presets</div>
+            <div className="max-h-[420px] space-y-3 overflow-y-auto pr-1">
+              {PRESETS.map((g) => (
+                <div key={g.group}>
+                  <div className="mb-1 text-xs font-medium">{g.group}</div>
+                  <div className="space-y-0.5">
+                    {g.items.map((p) => (
+                      <button
+                        key={p.name}
+                        onClick={() => {
+                          const next = queries.map((q, i) => (i === 0 ? { ...q, text: p.query, enabled: true } : q));
+                          setQueries(next);
+                          setUnit(p.unit);
+                          run(next);
+                        }}
+                        className="block w-full truncate rounded px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                        title={p.query}
+                      >
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="panel p-3">
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+              <History className="h-3.5 w-3.5" /> History
+            </div>
+            {history.length === 0 ? (
+              <p className="text-xs text-muted-foreground">Queries you run appear here.</p>
+            ) : (
+              <div className="max-h-64 space-y-0.5 overflow-y-auto">
+                {history.map((h) => (
+                  <button
+                    key={h}
+                    onClick={() => setQueries((qs) => qs.map((q, i) => (i === 0 ? { ...q, text: h } : q)))}
+                    className="block w-full truncate rounded px-2 py-1 text-left font-mono text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                    title={h}
+                  >
+                    {h}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </aside>
       </div>
     </div>
   );

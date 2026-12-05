@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Pause, Play } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, Download, Pause, Play, Search, WrapText } from "lucide-react";
 import { openStream } from "@/lib/api/client";
 import { useApi } from "@/hooks/use-api";
 import { useScope } from "@/lib/api/scope";
-import { Button, ErrorBox, Input, Select } from "@/components/ui";
+import { useTimeRange } from "@/lib/ui-state";
+import { Button, ErrorBox, Segmented } from "@/components/ui";
+import { baseTooltip, useEChart } from "@/components/charts/echarts";
+import { cn } from "@/lib/utils";
 import type { LogEntry, LogQueryResult } from "@/types/api";
 
 export interface LogFilter {
@@ -17,21 +20,52 @@ export interface LogFilter {
   service?: string;
 }
 
-const severityColor = (line: string) =>
-  /\b(error|fatal|panic|exception)\b/i.test(line) ? "text-danger" : /\bwarn(ing)?\b/i.test(line) ? "text-warning" : "";
+type Level = "error" | "warn" | "info" | "debug" | "other";
 
-/** Log list with search, severity, time range and live tail (SSE). */
-export function LogViewer({ filter, height = 480 }: { filter: LogFilter; height?: number }) {
+const LEVEL_COLOR: Record<Level, string> = { error: "#F2495C", warn: "#FF9830", info: "#5794F2", debug: "#8E96A4", other: "#5AC8C8" };
+const LEVEL_CLASS: Record<Level, string> = {
+  error: "bg-danger/15 text-danger",
+  warn: "bg-warning/15 text-warning",
+  info: "bg-primary/15 text-primary",
+  debug: "bg-muted text-muted-foreground",
+  other: "bg-muted text-muted-foreground",
+};
+
+export function levelOf(e: LogEntry): Level {
+  const l = (e.labels.detected_level || e.labels.level || e.labels.severity_text || "").toLowerCase();
+  if (/err|fatal|crit|panic|emerg|alert/.test(l)) return "error";
+  if (/warn/.test(l)) return "warn";
+  if (/info|notice/.test(l)) return "info";
+  if (/debug|trace/.test(l)) return "debug";
+  if (/\b(error|fatal|panic|exception|failed)\b/i.test(e.line)) return "error";
+  if (/\bwarn(ing)?\b/i.test(e.line)) return "warn";
+  if (/\binfo\b/i.test(e.line)) return "info";
+  if (/\bdebug\b/i.test(e.line)) return "debug";
+  return "other";
+}
+
+const sourceOf = (e: LogEntry) => e.labels.container_name || e.labels.k8s_pod_name || e.labels.service_name || e.labels.unit || e.labels.host_name || e.labels.filename || "—";
+
+/** Log list with volume histogram, search, severity, live tail (SSE) and export. */
+export function LogViewer({ filter, height = 480, showHistogram = true }: { filter: LogFilter; height?: number; showHistogram?: boolean }) {
   const { params } = useScope();
+  const { range, rangeSeconds } = useTimeRange();
   const [search, setSearch] = useState("");
-  const [severity, setSeverity] = useState("");
-  const [since, setSince] = useState("1h");
+  const [debounced, setDebounced] = useState("");
+  const [severity, setSeverity] = useState<"" | "error" | "warn" | "info" | "debug">("");
   const [live, setLive] = useState(false);
+  const [wrap, setWrap] = useState(true);
   const [tail, setTail] = useState<LogEntry[]>([]);
   const [streamErr, setStreamErr] = useState<string>();
+  const [open, setOpen] = useState<Set<number>>(new Set());
   const bottom = useRef<HTMLDivElement>(null);
 
-  const q = { ...filter, search, severity, since, limit: 500 };
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(search), 350);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  const q = { ...filter, search: debounced, severity, since: range, limit: 1000 };
   const hist = useApi<LogQueryResult>(live ? null : "/logs", q);
 
   useEffect(() => {
@@ -39,64 +73,228 @@ export function LogViewer({ filter, height = 480 }: { filter: LogFilter; height?
     setTail([]);
     setStreamErr(undefined);
     let close: (() => void) | undefined;
+    let cancelled = false;
     openStream(
       "/logs/stream",
-      { ...params, ...filter, search, severity },
+      { ...params, ...filter, search: debounced, severity },
       (data) => {
         try {
           const e = JSON.parse(data) as LogEntry;
-          setTail((t) => [...t.slice(-999), e]);
+          setTail((t) => [...t.slice(-1999), e]);
         } catch {
           /* ignore */
         }
       },
       setStreamErr,
-    ).then((c) => (close = c));
-    return () => close?.();
+    ).then((c) => {
+      if (cancelled) c();
+      else close = c;
+    });
+    return () => {
+      cancelled = true;
+      close?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live, JSON.stringify(filter), search, severity, params.org, params.project]);
+  }, [live, JSON.stringify(filter), debounced, severity, params.org, params.project]);
 
   useEffect(() => {
     if (live) bottom.current?.scrollIntoView({ block: "end" });
   }, [tail, live]);
 
-  const entries = live ? tail : [...(hist.data?.entries ?? [])].reverse();
+  const entries = useMemo(() => (live ? tail : [...(hist.data?.entries ?? [])].reverse()), [live, tail, hist.data]);
+  const counts = useMemo(() => {
+    const c: Record<Level, number> = { error: 0, warn: 0, info: 0, debug: 0, other: 0 };
+    entries.forEach((e) => c[levelOf(e)]++);
+    return c;
+  }, [entries]);
+
+  const download = () => {
+    const text = entries.map((e) => `${e.timestamp} [${sourceOf(e)}] ${e.line}`).join("\n");
+    const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `observepilot-logs-${new Date().toISOString().replace(/[:.]/g, "-")}.log`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap gap-2">
-        <Input placeholder="Search text…" value={search} onChange={(e) => setSearch(e.target.value)} className="max-w-xs" />
-        <Select value={severity} onChange={(e) => setSeverity(e.target.value)} aria-label="Severity">
-          <option value="">All severities</option>
-          {["error", "warn", "info", "debug"].map((s) => (
-            <option key={s}>{s}</option>
-          ))}
-        </Select>
-        <Select value={since} onChange={(e) => setSince(e.target.value)} disabled={live} aria-label="Range">
-          {["15m", "1h", "6h", "24h", "7d"].map((r) => (
-            <option key={r} value={r}>
-              Last {r}
-            </option>
-          ))}
-        </Select>
-        <Button variant={live ? "danger" : "outline"} onClick={() => setLive((l) => !l)}>
-          {live ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />} {live ? "Stop live tail" : "Live tail"}
-        </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-full max-w-sm">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search text (case-insensitive)…"
+            className="h-8 w-full rounded-md border border-border bg-panel-2 pl-8 pr-3 text-xs outline-none placeholder:text-muted-foreground hover:border-border-strong focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
+          />
+        </div>
+        <Segmented
+          value={severity}
+          onChange={setSeverity}
+          options={[
+            { id: "", label: "All" },
+            { id: "error", label: "Error" },
+            { id: "warn", label: "Warn" },
+            { id: "info", label: "Info" },
+            { id: "debug", label: "Debug" },
+          ]}
+        />
+        <div className="ml-auto flex items-center gap-1.5">
+          <Button variant="ghost" size="icon-sm" onClick={() => setWrap((w) => !w)} aria-label="Toggle line wrap" title="Wrap lines" className={wrap ? "text-primary" : ""}>
+            <WrapText className="h-3.5 w-3.5" />
+          </Button>
+          <Button variant="ghost" size="icon-sm" onClick={download} disabled={!entries.length} aria-label="Download" title="Download as .log">
+            <Download className="h-3.5 w-3.5" />
+          </Button>
+          <Button variant={live ? "danger" : "outline"} size="sm" onClick={() => setLive((l) => !l)}>
+            {live ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />} {live ? "Stop" : "Live tail"}
+          </Button>
+        </div>
       </div>
+
+      {showHistogram && !live && <LogHistogram entries={entries} rangeSeconds={rangeSeconds} />}
+
+      <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+        {live ? (
+          <span className="flex items-center gap-1.5 text-danger">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-danger" /> Streaming · {tail.length} lines
+          </span>
+        ) : (
+          <span>
+            {entries.length} lines{entries.length >= 1000 ? " (latest 1000)" : ""} · {range}
+          </span>
+        )}
+        {(Object.keys(counts) as Level[]).map((l) =>
+          counts[l] ? (
+            <span key={l} className="flex items-center gap-1">
+              <span className="h-2 w-2 rounded-sm" style={{ background: LEVEL_COLOR[l] }} />
+              {l} {counts[l]}
+            </span>
+          ) : null,
+        )}
+        {hist.data?.query && !live && (
+          <span className="ml-auto max-w-[50%] truncate font-mono" title={hist.data.query}>
+            LogQL: {hist.data.query}
+          </span>
+        )}
+      </div>
+
       {hist.error && <ErrorBox error={hist.error} />}
       {streamErr && <ErrorBox error={streamErr} />}
-      {hist.data?.query && !live && <div className="font-mono text-xs text-muted-foreground">LogQL: {hist.data.query}</div>}
-      <div className="overflow-auto rounded-lg border bg-card font-mono text-xs" style={{ height }}>
-        {entries.length === 0 && <div className="p-4 text-muted-foreground">{hist.isLoading ? "Loading…" : live ? "Waiting for new log lines…" : "No log lines"}</div>}
-        {entries.map((e, i) => (
-          <div key={i} className="flex gap-3 border-b px-3 py-1 hover:bg-muted/40">
-            <span className="shrink-0 text-muted-foreground">{new Date(e.timestamp).toLocaleTimeString()}</span>
-            <span className="w-36 shrink-0 truncate text-primary">{e.labels.container_name || e.labels.k8s_pod_name || e.labels.service_name || e.labels.host_name}</span>
-            <span className={`whitespace-pre-wrap break-all ${severityColor(e.line)}`}>{e.line}</span>
+      <div className="panel overflow-auto font-mono text-[12px] leading-5" style={{ height }}>
+        {entries.length === 0 && (
+          <div className="flex h-full items-center justify-center p-4 text-muted-foreground">
+            {hist.isLoading ? "Loading…" : live ? "Waiting for new log lines…" : "No log lines match in this time range"}
           </div>
-        ))}
+        )}
+        {entries.map((e, i) => {
+          const lvl = levelOf(e);
+          const isOpen = open.has(i);
+          return (
+            <div key={i} className={cn("group border-b border-border/40", lvl === "error" && "bg-danger/[0.04]")}>
+              <button
+                onClick={() =>
+                  setOpen((s) => {
+                    const n = new Set(s);
+                    if (n.has(i)) n.delete(i);
+                    else n.add(i);
+                    return n;
+                  })
+                }
+                className="flex w-full gap-2.5 px-3 py-1 text-left hover:bg-muted/40"
+              >
+                <ChevronRight className={cn("mt-1 h-3 w-3 shrink-0 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
+                <span className="shrink-0 tabular-nums text-muted-foreground">{fmtTime(e.timestamp)}</span>
+                <span className={cn("mt-0.5 h-4 shrink-0 rounded px-1 text-[10px] font-semibold uppercase leading-4", LEVEL_CLASS[lvl])}>{lvl === "other" ? "log" : lvl}</span>
+                <span className="w-36 shrink-0 truncate text-[#8AB8FF]" title={sourceOf(e)}>
+                  {sourceOf(e)}
+                </span>
+                <span className={cn("min-w-0", wrap ? "whitespace-pre-wrap break-all" : "truncate whitespace-pre")}>{highlight(e.line, debounced)}</span>
+              </button>
+              {isOpen && (
+                <div className="mx-3 mb-2 ml-8 grid gap-x-4 gap-y-0.5 rounded-md border border-border/60 bg-panel-2 p-2 text-[11px] sm:grid-cols-2">
+                  <div className="col-span-full text-muted-foreground">{new Date(e.timestamp).toISOString()}</div>
+                  {Object.entries(e.labels)
+                    .sort(([a], [b]) => a.localeCompare(b))
+                    .map(([k, v]) => (
+                      <div key={k} className="flex min-w-0 gap-2">
+                        <span className="shrink-0 text-muted-foreground">{k}</span>
+                        <span className="truncate">{v}</span>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
         <div ref={bottom} />
       </div>
+    </div>
+  );
+}
+
+function fmtTime(iso: string): string {
+  const d = new Date(iso);
+  return `${d.toLocaleDateString([], { month: "2-digit", day: "2-digit" })} ${d.toLocaleTimeString([], { hour12: false })}.${String(d.getMilliseconds()).padStart(3, "0")}`;
+}
+
+function highlight(line: string, term: string): React.ReactNode {
+  if (!term) return line;
+  const i = line.toLowerCase().indexOf(term.toLowerCase());
+  if (i < 0) return line;
+  return (
+    <>
+      {line.slice(0, i)}
+      <mark className="rounded-sm bg-warning/30 px-0.5 text-foreground">{line.slice(i, i + term.length)}</mark>
+      {highlight(line.slice(i + term.length), term)}
+    </>
+  );
+}
+
+/** Log volume over time, stacked by level (computed from the returned lines). */
+export function LogHistogram({ entries, rangeSeconds, height = 90 }: { entries: LogEntry[]; rangeSeconds: number; height?: number }) {
+  const data = useMemo(() => {
+    const buckets = 60;
+    const end = Date.now();
+    const start = end - rangeSeconds * 1000;
+    const size = (end - start) / buckets;
+    const levels: Level[] = ["error", "warn", "info", "debug", "other"];
+    const grid: Record<Level, number[]> = { error: [], warn: [], info: [], debug: [], other: [] };
+    levels.forEach((l) => (grid[l] = new Array(buckets).fill(0)));
+    entries.forEach((e) => {
+      const t = new Date(e.timestamp).getTime();
+      const b = Math.min(buckets - 1, Math.max(0, Math.floor((t - start) / size)));
+      grid[levelOf(e)][b]++;
+    });
+    const xs = Array.from({ length: buckets }, (_, i) => start + i * size + size / 2);
+    return { xs, levels, grid };
+  }, [entries, rangeSeconds]);
+
+  const ref = useEChart(
+    (c) => ({
+      backgroundColor: "transparent",
+      animation: false,
+      grid: { left: 4, right: 4, top: 6, bottom: 2, containLabel: true },
+      tooltip: { ...baseTooltip(c), trigger: "axis", axisPointer: { type: "shadow" } },
+      xAxis: { type: "time", axisLabel: { color: c.muted, fontSize: 10, hideOverlap: true }, axisLine: { lineStyle: { color: c.border } }, axisTick: { show: false } },
+      yAxis: { type: "value", splitNumber: 2, axisLabel: { color: c.muted, fontSize: 10 }, splitLine: { lineStyle: { color: c.grid } } },
+      series: data.levels.map((l) => ({
+        name: l,
+        type: "bar",
+        stack: "logs",
+        barCategoryGap: "15%",
+        itemStyle: { color: LEVEL_COLOR[l], borderRadius: 1 },
+        data: data.xs.map((x, i) => [x, data.grid[l][i]]),
+      })),
+    }),
+    [data],
+    { height },
+  );
+  return (
+    <div className="panel px-2 pb-1 pt-2">
+      <div ref={ref} style={{ height, width: "100%" }} />
     </div>
   );
 }

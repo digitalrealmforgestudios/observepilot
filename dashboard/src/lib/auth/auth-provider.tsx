@@ -3,7 +3,7 @@
 // Authentication: Keycloak OIDC (Authorization Code + PKCE via oidc-client-ts)
 // or a development token when the platform runs with auth.mode=dev.
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { UserManager } from "oidc-client-ts";
 import { configureApi } from "@/lib/api/client";
 import type { AuthConfig } from "@/types/api";
@@ -49,11 +49,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string>();
   const manager = useRef<UserManager | null>(null);
 
-  const token = useCallback(async (): Promise<string | null> => {
-    if (config?.mode === "dev") return sessionStorage.getItem(DEV_KEY);
-    const user = await manager.current?.getUser();
-    return user && !user.expired ? user.access_token : null;
-  }, [config]);
+  const configRef = useRef<AuthConfig | undefined>(undefined);
+  configRef.current = config;
+
+  // Register the token provider synchronously during the first render: child
+  // components fire their first API requests from effects, which run before
+  // this provider's own effects. Registering in an effect would let those
+  // requests go out without a token (401) and log the user out.
+  useState(() => {
+    configureApi({
+      token: async () => {
+        const cfg = configRef.current;
+        if (cfg?.mode === "dev") return sessionStorage.getItem(DEV_KEY);
+        const user = await manager.current?.getUser();
+        return user && !user.expired ? user.access_token : null;
+      },
+      unauthorized: () => {
+        setAuthenticated(false);
+        if (configRef.current?.mode === "dev") sessionStorage.removeItem(DEV_KEY);
+      },
+    });
+    return true;
+  });
 
   useEffect(() => {
     loadConfig()
@@ -70,16 +87,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .catch((e: Error) => setError(e.message))
       .finally(() => setReady(true));
   }, []);
-
-  useEffect(() => {
-    configureApi({
-      token,
-      unauthorized: () => {
-        setAuthenticated(false);
-        if (config?.mode === "dev") sessionStorage.removeItem(DEV_KEY);
-      },
-    });
-  }, [token, config]);
 
   const value = useMemo<AuthState>(
     () => ({

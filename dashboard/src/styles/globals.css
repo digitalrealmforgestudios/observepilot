@@ -1,61 +1,172 @@
 @import "tailwindcss";
 
-/* Design tokens (shadcn/ui convention). Dark mode follows the OS. */
+/*
+ * ObservePilot design tokens.
+ * Dark is the default (observability dashboards live on wall screens and
+ * night shifts); light is available through the theme toggle, which sets
+ * <html data-theme="light|dark">. Without an explicit choice the OS
+ * preference is used.
+ */
 :root {
-  --background: 0 0% 100%;
-  --foreground: 222 47% 11%;
-  --muted: 210 40% 96%;
-  --muted-foreground: 215 16% 40%;
-  --card: 0 0% 100%;
-  --border: 214 32% 91%;
-  --primary: 221 83% 53%;
+  --background: 222 24% 6%;
+  --foreground: 216 20% 92%;
+  --panel: 222 22% 9%;
+  --panel-2: 222 20% 12%;
+  --muted: 222 16% 15%;
+  --muted-foreground: 218 12% 62%;
+  --card: 222 22% 9%;
+  --border: 222 14% 18%;
+  --border-strong: 222 14% 26%;
+  --primary: 214 95% 62%;
   --primary-foreground: 0 0% 100%;
-  --success: 142 71% 35%;
-  --warning: 38 92% 45%;
-  --danger: 0 72% 51%;
-  --sidebar: 222 47% 11%;
-  --sidebar-foreground: 210 40% 96%;
+  --accent: 262 83% 68%;
+  --success: 152 62% 48%;
+  --warning: 38 95% 56%;
+  --danger: 356 82% 62%;
+  --info: 196 90% 56%;
+  --sidebar: 224 26% 5%;
+  --sidebar-foreground: 216 20% 90%;
+  --grid: 222 14% 16%;
+  --shadow: 0 0% 0% / 0.35;
+  color-scheme: dark;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: 222 47% 7%;
-    --foreground: 210 40% 96%;
-    --muted: 217 33% 15%;
-    --muted-foreground: 215 20% 65%;
-    --card: 222 47% 10%;
-    --border: 217 33% 20%;
-    --primary: 217 91% 60%;
-    --sidebar: 222 47% 5%;
+:root[data-theme="light"] {
+  --background: 220 20% 97%;
+  --foreground: 222 30% 14%;
+  --panel: 0 0% 100%;
+  --panel-2: 220 20% 98%;
+  --muted: 220 16% 94%;
+  --muted-foreground: 220 10% 42%;
+  --card: 0 0% 100%;
+  --border: 220 14% 89%;
+  --border-strong: 220 12% 80%;
+  --primary: 217 88% 52%;
+  --accent: 262 70% 56%;
+  --success: 152 62% 36%;
+  --warning: 32 92% 44%;
+  --danger: 356 72% 50%;
+  --info: 198 88% 42%;
+  --sidebar: 222 30% 11%;
+  --sidebar-foreground: 216 20% 92%;
+  --grid: 220 14% 92%;
+  --shadow: 222 30% 20% / 0.08;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    --background: 220 20% 97%;
+    --foreground: 222 30% 14%;
+    --panel: 0 0% 100%;
+    --panel-2: 220 20% 98%;
+    --muted: 220 16% 94%;
+    --muted-foreground: 220 10% 42%;
+    --card: 0 0% 100%;
+    --border: 220 14% 89%;
+    --border-strong: 220 12% 80%;
+    --primary: 217 88% 52%;
+    --accent: 262 70% 56%;
+    --success: 152 62% 36%;
+    --warning: 32 92% 44%;
+    --danger: 356 72% 50%;
+    --info: 198 88% 42%;
+    --sidebar: 222 30% 11%;
+    --sidebar-foreground: 216 20% 92%;
+    --grid: 220 14% 92%;
+    --shadow: 222 30% 20% / 0.08;
+    color-scheme: light;
   }
 }
 
 @theme inline {
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));
+  --color-panel: hsl(var(--panel));
+  --color-panel-2: hsl(var(--panel-2));
   --color-muted: hsl(var(--muted));
   --color-muted-foreground: hsl(var(--muted-foreground));
   --color-card: hsl(var(--card));
   --color-border: hsl(var(--border));
+  --color-border-strong: hsl(var(--border-strong));
   --color-primary: hsl(var(--primary));
   --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-accent: hsl(var(--accent));
   --color-success: hsl(var(--success));
   --color-warning: hsl(var(--warning));
   --color-danger: hsl(var(--danger));
+  --color-info: hsl(var(--info));
   --color-sidebar: hsl(var(--sidebar));
   --color-sidebar-foreground: hsl(var(--sidebar-foreground));
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 }
 
 * {
   border-color: hsl(var(--border));
 }
 
+html,
 body {
   background: hsl(var(--background));
   color: hsl(var(--foreground));
-  font-feature-settings: "cv11", "ss01";
+}
+
+body {
+  font-feature-settings: "cv11", "ss01", "tnum";
+  -webkit-font-smoothing: antialiased;
 }
 
 .font-mono {
   font-variant-ligatures: none;
+}
+
+/* Subtle scrollbars that fit both themes. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--border-strong)) transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: hsl(var(--border-strong));
+  border-radius: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Panel surface used by every dashboard panel. */
+.panel {
+  background: hsl(var(--panel));
+  border: 1px solid hsl(var(--border));
+  border-radius: 10px;
+  box-shadow: 0 1px 2px hsl(var(--shadow));
+}
+
+/* Soft glow for status dots. */
+.dot-glow {
+  box-shadow: 0 0 0 3px color-mix(in oklab, currentColor 22%, transparent);
+}
+
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, currentColor 55%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+.pulse-ring {
+  animation: pulse-ring 1.8s ease-out infinite;
+}
+
+/* Background grid for the login hero. */
+.bg-grid {
+  background-image:
+    linear-gradient(hsl(var(--grid)) 1px, transparent 1px),
+    linear-gradient(90deg, hsl(var(--grid)) 1px, transparent 1px);
+  background-size: 32px 32px;
 }
