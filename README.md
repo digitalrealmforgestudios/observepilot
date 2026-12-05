@@ -26,6 +26,7 @@ built on OpenTelemetry, VictoriaMetrics and Loki.
   - [Open the dashboard](#open-the-dashboard)
 - [Production installation](#production-installation)
   - [1. Platform (monitoring server)](#1-platform-monitoring-server)
+    - [Existing Traefik, PostgreSQL or Keycloak](#17-existing-traefik-postgresql-or-keycloak)
   - [2. CLI (your workstation)](#2-cli-your-workstation)
   - [3. Agents (every monitored server)](#3-agents-every-monitored-server)
   - [Updating](#updating)
@@ -389,7 +390,7 @@ need **no inbound ports**.
   | `api.observe.example.com` | Platform API (CLI, agents) |
   | `ingest.observe.example.com` | agent telemetry (OTLP) |
   | `control.observe.example.com` | agent control stream (gRPC) |
-  | `auth.observe.example.com` | Keycloak sign-in |
+  | `auth.observe.example.com` | Keycloak sign-in (only with the bundled Keycloak) |
 
 - Ports **80** and **443** open to the internet (Let's Encrypt certificates are issued automatically).
 
@@ -398,13 +399,13 @@ need **no inbound ports**.
 ```bash
 # Docker Engine + Compose plugin
 curl -fsSL https://get.docker.com | sudo sh
-docker compose version        # must be v2.24 or newer
+docker compose version        # must be v2.24.4 or newer
 
 # Firewall: SSH, HTTP, HTTPS only
 sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw --force enable
 
-# ObservePilot (use a release tag, e.g. v0.1.0, for reproducible installs)
-sudo git clone --branch v0.1.0 https://github.com/digitalrealmforgestudios/observepilot.git /opt/observepilot
+# ObservePilot (use a release tag, e.g. v0.1.1, for reproducible installs)
+sudo git clone --branch v0.1.1 https://github.com/digitalrealmforgestudios/observepilot.git /opt/observepilot
 cd /opt/observepilot/deployments/docker
 ```
 
@@ -416,26 +417,47 @@ sudo chmod 600 .env
 sudo nano .env
 ```
 
-Fill in every value. Generate the passwords with `openssl rand -hex 24`:
+`.env` selects **what runs** and configures it; every `docker compose` command in `deployments/docker` reads
+it, so no `-f` flags are needed. The default is a self-contained server (Caddy + bundled PostgreSQL and
+Keycloak):
+
+```ini
+COMPOSE_FILE=docker-compose.yaml:production/docker-compose.prod.yaml:production/proxy-caddy.yaml
+COMPOSE_PROFILES=bundled-postgres,bundled-keycloak
+```
+
+| Your server already has… | Change in `.env` | Details |
+|---|---|---|
+| nothing (dedicated server) | keep the defaults | — |
+| **Traefik** on ports 80/443 | `proxy-caddy.yaml` → `proxy-traefik.yaml`, set `OP_TRAEFIK_*` | [1.7](#17-existing-traefik-postgresql-or-keycloak) |
+| **PostgreSQL** | remove `bundled-postgres` from `COMPOSE_PROFILES`, set `OP_POSTGRES_DSN` | [1.7](#17-existing-traefik-postgresql-or-keycloak) |
+| **Keycloak** | remove `bundled-keycloak` from `COMPOSE_PROFILES`, set `OP_AUTH_ISSUER` | [1.7](#17-existing-traefik-postgresql-or-keycloak) |
+
+Values for the default setup (generate passwords with `openssl rand -hex 24`):
 
 | Variable | Example | Meaning |
 |---|---|---|
+| `OP_VERSION` | `0.1.1` | image version (release tag without `v`) |
 | `OP_DOMAIN` | `observe.example.com` | base domain from step 1.1 |
-| `OP_ACME_EMAIL` | `ops@example.com` | Let's Encrypt registration e-mail |
-| `OP_POSTGRES_PASSWORD` | random | PostgreSQL password |
-| `OP_KEYCLOAK_ADMIN_PASSWORD` | random | Keycloak console admin (`https://auth.<domain>/admin`, user `admin`) |
+| `OP_ACME_EMAIL` | `ops@example.com` | Let's Encrypt registration e-mail (Caddy) |
+| `OP_POSTGRES_PASSWORD` | random | bundled PostgreSQL password |
+| `OP_KEYCLOAK_ADMIN_PASSWORD` | random | bundled Keycloak console admin (`https://auth.<domain>/admin`, user `admin`) |
 | `OP_INITIAL_ADMIN_PASSWORD` | random | first password of the ObservePilot user `admin` (changed at first sign-in) |
 | `OP_METRICS_RETENTION` | `30d` | metrics retention |
 
 #### 1.4 Start
 
 ```bash
-sudo docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml up -d --build
-sudo docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml ps
+sudo docker compose pull          # release images from ghcr.io (OP_VERSION)
+sudo docker compose up -d
+sudo docker compose ps
 ```
 
-The first start builds the API and dashboard images (5–10 minutes). Keycloak needs about a minute before
-sign-in works.
+Keycloak needs about a minute before sign-in works; the API waits for it.
+
+All data — PostgreSQL, Keycloak, Redis, VictoriaMetrics, Loki, Caddy certificates — lives in named Docker
+volumes (`docker volume ls | grep observepilot`). `docker compose down` / `up` and image upgrades keep it;
+**only `docker compose down -v` deletes it.**
 
 #### 1.5 Verify
 
@@ -447,19 +469,95 @@ curl -s https://api.observe.example.com/readyz      # every check "ok"
 If something fails, read the logs:
 
 ```bash
-sudo docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml logs --tail=100 caddy api keycloak otel-collector
+sudo docker compose logs --tail=100 api
+sudo docker compose logs --tail=100 caddy keycloak otel-collector   # whichever you run
 ```
 
 #### 1.6 First sign-in
 
 1. Open `https://observe.example.com` → **Sign in with Keycloak**.
-2. User `admin`, password = `OP_INITIAL_ADMIN_PASSWORD`. You are asked to set a new password.
+2. User `admin`, password = `OP_INITIAL_ADMIN_PASSWORD` (or the one printed in [1.7](#17-existing-traefik-postgresql-or-keycloak) step c).
+   You are asked to set a new password.
 3. The **first user to sign in becomes owner** of the `default` organization.
-4. Add more users in the Keycloak console (`https://auth.observe.example.com/admin`, realm `observepilot`).
-   New users join the `default` organization as viewers; owners can change roles.
+4. Add more users in Keycloak (realm `observepilot`). New users join the `default` organization as viewers;
+   owners can change roles.
 
 > The platform can also run on macOS or Windows with Docker Desktop using the same commands, but a Linux
 > server is recommended for production (public HTTPS, always on).
+
+#### 1.7 Existing Traefik, PostgreSQL or Keycloak
+
+Use what the server already runs for other applications; ObservePilot still runs its own Redis,
+VictoriaMetrics, Loki and OpenTelemetry Collector on a private network and publishes no host port. Internal
+services use `observepilot-*` network aliases, so they never collide with other containers (e.g. another
+`redis`) on shared networks.
+
+**a) Find the names**
+
+```bash
+docker ps --format '{{.Names}}\t{{.Ports}}'                                            # container names
+docker inspect <traefik> --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+docker inspect <traefik> --format '{{join .Args "\n"}}' | grep -iE 'entrypoints|certificatesresolvers'
+docker inspect <postgres> --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+```
+
+If Traefik is configured by a file, read the entry point (e.g. `websecure`) and certificate resolver (e.g.
+`letsencrypt`) from its `traefik.yml`.
+
+**b) Existing PostgreSQL — create a database and user**
+
+```bash
+PGPASS=$(openssl rand -hex 24); echo "$PGPASS"     # goes into OP_POSTGRES_DSN
+docker exec -i <postgres> psql -U postgres <<SQL
+CREATE ROLE observepilot LOGIN PASSWORD '$PGPASS';
+CREATE DATABASE observepilot OWNER observepilot;
+SQL
+```
+
+`-U` is the superuser of that container (`POSTGRES_USER`, default `postgres`). Tables are created when the
+API starts. No extensions are needed.
+
+**c) Existing Keycloak — import the realm**
+
+```bash
+INITPW=$(openssl rand -hex 12); echo "first password of user admin: $INITPW"
+sed -e 's/${OP_DOMAIN}/observe.example.com/g' -e "s/\${OP_INITIAL_ADMIN_PASSWORD}/$INITPW/g" \
+    production/keycloak/observepilot-realm.json > ~/observepilot-realm.json
+```
+
+Keycloak admin console → realm dropdown → **Create realm** → **Browse…** → `observepilot-realm.json` →
+**Create**. It adds a separate realm `observepilot` (clients `observepilot-dashboard`, `observepilot-cli`,
+user `admin`); your other realms are untouched.
+
+**d) `.env`** — example for Traefik + existing PostgreSQL and Keycloak on the network `lab_default`:
+
+```ini
+COMPOSE_FILE=docker-compose.yaml:production/docker-compose.prod.yaml:production/proxy-traefik.yaml:production/shared-network.yaml
+COMPOSE_PROFILES=
+OP_VERSION=0.1.1
+OP_DOMAIN=observe.example.com
+OP_TRAEFIK_NETWORK=traefik-proxy
+OP_TRAEFIK_ENTRYPOINT=websecure
+OP_TRAEFIK_CERTRESOLVER=letsencrypt
+OP_SHARED_NETWORK=lab_default
+OP_POSTGRES_DSN=postgres://observepilot:<PGPASS>@postgres-server:5432/observepilot?sslmode=disable
+OP_AUTH_ISSUER=https://sso.example.com/realms/observepilot
+OP_AUTH_DISCOVERY_URL=http://keycloak:8080/realms/observepilot
+```
+
+| Variable | Meaning |
+|---|---|
+| `production/shared-network.yaml` + `OP_SHARED_NETWORK` | joins the API to the network of your PostgreSQL / Keycloak so it can use their container names. Not needed if PostgreSQL is published on the host — then use `@host.docker.internal:5432` in the DSN |
+| `OP_POSTGRES_DSN` | database from step b |
+| `OP_AUTH_ISSUER` | **public** URL of the realm from step c — must match the `iss` of the tokens |
+| `OP_AUTH_DISCOVERY_URL` | optional internal URL of the same realm (Keycloak with HTTP enabled, on the shared network); unreachable → the public issuer is used |
+
+DNS: `observe.example.com`, `api.`, `ingest.`, `control.` → this server (no `auth.` record with an existing
+Keycloak). Then [start](#14-start) as usual.
+
+> **Traefik and long-lived connections.** Traefik v3 ends requests after `readTimeout` (default 60 s). The
+> agent reconnects its control stream automatically; for fewer reconnects and for `observe logs follow`, set
+> `--entrypoints.websecure.transport.respondingTimeouts.readTimeout=0` on your Traefik.
 
 ---
 
@@ -632,7 +730,7 @@ New servers appear in the dashboard within seconds; metric charts fill in after 
 
 | Component | How |
 |---|---|
-| Platform | `cd /opt/observepilot && sudo git fetch --tags && sudo git checkout <new-tag> && cd deployments/docker && sudo docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml up -d --build` |
+| Platform | `cd /opt/observepilot && sudo git fetch --tags && sudo git checkout <new-tag> && cd deployments/docker && sudo docker compose pull && sudo docker compose up -d` (set `OP_VERSION` in `.env` first) |
 | Agent (Linux) | re-run the installer with `OBSERVEPILOT_VERSION=<new>` (no token needed — the agent keeps its identity) |
 | Agent (fleet) | `observe agent upgrade <agent-id> <version>` for agents with `upgrade.enabled: true` |
 | CLI | download the new release as in step 2 |

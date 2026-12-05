@@ -1,0 +1,25 @@
+# Public entry point option 1: Caddy with automatic HTTPS (Let's Encrypt).
+# Use on a server where ports 80/443 are free. Needs OP_ACME_EMAIL.
+#
+#   COMPOSE_FILE=docker-compose.yaml:production/docker-compose.prod.yaml:production/proxy-caddy.yaml
+
+services:
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      OP_DOMAIN: ${OP_DOMAIN:?set OP_DOMAIN in .env}
+      OP_ACME_EMAIL: ${OP_ACME_EMAIL:?set OP_ACME_EMAIL in .env}
+    volumes:
+      - ./production/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data        # certificates (keep them: Let's Encrypt rate limits)
+      - caddy_config:/config
+    depends_on: [api, dashboard]
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}

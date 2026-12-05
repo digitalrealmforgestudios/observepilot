@@ -1,0 +1,63 @@
+# Public entry point option 2: an EXISTING Traefik (ports 80/443 already taken).
+# Traefik reaches the containers through the external network
+# ${OP_TRAEFIK_NETWORK}; certificates come from ${OP_TRAEFIK_CERTRESOLVER}.
+#
+#   COMPOSE_FILE=docker-compose.yaml:production/docker-compose.prod.yaml:production/proxy-traefik.yaml
+
+services:
+  api:
+    networks:
+      traefik: {}
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${OP_TRAEFIK_NETWORK}
+      # Platform API (control plane)
+      traefik.http.routers.observepilot-api.rule: Host(`api.${OP_DOMAIN}`)
+      traefik.http.routers.observepilot-api.entrypoints: ${OP_TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.observepilot-api.tls.certresolver: ${OP_TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.observepilot-api.service: observepilot-api
+      traefik.http.services.observepilot-api.loadbalancer.server.port: "8080"
+      # OTLP ingest (data plane)
+      traefik.http.routers.observepilot-ingest.rule: Host(`ingest.${OP_DOMAIN}`)
+      traefik.http.routers.observepilot-ingest.entrypoints: ${OP_TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.observepilot-ingest.tls.certresolver: ${OP_TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.observepilot-ingest.service: observepilot-ingest
+      traefik.http.services.observepilot-ingest.loadbalancer.server.port: "4319"
+      # gRPC agent control stream (HTTP/2 cleartext to the container)
+      traefik.http.routers.observepilot-control.rule: Host(`control.${OP_DOMAIN}`)
+      traefik.http.routers.observepilot-control.entrypoints: ${OP_TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.observepilot-control.tls.certresolver: ${OP_TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.observepilot-control.service: observepilot-control
+      traefik.http.services.observepilot-control.loadbalancer.server.port: "9090"
+      traefik.http.services.observepilot-control.loadbalancer.server.scheme: h2c
+
+  dashboard:
+    networks:
+      default: {}
+      traefik: {}
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${OP_TRAEFIK_NETWORK}
+      traefik.http.routers.observepilot-dashboard.rule: Host(`${OP_DOMAIN}`)
+      traefik.http.routers.observepilot-dashboard.entrypoints: ${OP_TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.observepilot-dashboard.tls.certresolver: ${OP_TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.observepilot-dashboard.service: observepilot-dashboard
+      traefik.http.services.observepilot-dashboard.loadbalancer.server.port: "3000"
+
+  # Only started with the profile bundled-keycloak.
+  keycloak:
+    networks:
+      traefik: {}
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${OP_TRAEFIK_NETWORK}
+      traefik.http.routers.observepilot-auth.rule: Host(`auth.${OP_DOMAIN}`)
+      traefik.http.routers.observepilot-auth.entrypoints: ${OP_TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.observepilot-auth.tls.certresolver: ${OP_TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.observepilot-auth.service: observepilot-auth
+      traefik.http.services.observepilot-auth.loadbalancer.server.port: "8081"
+
+networks:
+  traefik:
+    name: ${OP_TRAEFIK_NETWORK:?set OP_TRAEFIK_NETWORK in .env}
+    external: true

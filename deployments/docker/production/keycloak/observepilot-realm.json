@@ -17,6 +17,7 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "implicitFlowEnabled": false,
+      "defaultClientScopes": ["basic", "profile", "email", "roles", "web-origins", "acr"],
       "rootUrl": "https://${OP_DOMAIN}",
       "redirectUris": ["https://${OP_DOMAIN}/*"],
       "webOrigins": ["https://${OP_DOMAIN}"],
@@ -38,7 +39,7 @@
       "directAccessGrantsEnabled": false,
       "redirectUris": ["http://127.0.0.1:18765/*"],
       "attributes": { "pkce.code.challenge.method": "S256", "client.offline.session.max.lifespan": "2592000" },
-      "defaultClientScopes": ["openid", "profile", "email"],
+      "defaultClientScopes": ["basic", "profile", "email", "roles", "web-origins", "acr"],
       "optionalClientScopes": ["offline_access"],
       "protocolMappers": [
         {

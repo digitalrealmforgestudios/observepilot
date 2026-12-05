@@ -122,6 +122,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate compose
         run: docker compose -f deployments/docker/docker-compose.yaml config --quiet
+      - name: Validate production compose combinations
+        working-directory: deployments/docker
+        run: |
+          docker network create traefik-proxy && docker network create lab_default
+          base=docker-compose.yaml:production/docker-compose.prod.yaml
+          export OP_DOMAIN=observe.example.com OP_ACME_EMAIL=ops@example.com OP_POSTGRES_PASSWORD=x
+          COMPOSE_FILE=$base:production/proxy-caddy.yaml COMPOSE_PROFILES=bundled-postgres,bundled-keycloak \
+            docker compose config --quiet
+          COMPOSE_FILE=$base:production/proxy-traefik.yaml:production/shared-network.yaml COMPOSE_PROFILES='' \
+            OP_TRAEFIK_NETWORK=traefik-proxy OP_SHARED_NETWORK=lab_default \
+            OP_POSTGRES_DSN=postgres://u:p@postgres-server:5432/observepilot OP_AUTH_ISSUER=https://sso.example.com/realms/observepilot \
+            docker compose config --quiet
       - name: Validate kustomize
         run: kubectl kustomize deployments/kubernetes/agent > /dev/null
       - name: Shell syntax

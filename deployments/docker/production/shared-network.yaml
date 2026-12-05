@@ -1,0 +1,21 @@
+# Optional: attach the API (and the bundled Keycloak, if any) to an existing
+# Docker network, so they reach an existing PostgreSQL / Keycloak by container
+# name, e.g. OP_POSTGRES_DSN=postgres://…@postgres-server:5432/observepilot.
+# Not needed when those services are published on the host
+# (use host.docker.internal) or reachable by public URL.
+#
+#   COMPOSE_FILE=…:production/shared-network.yaml
+#   OP_SHARED_NETWORK=lab_default
+
+services:
+  api:
+    networks:
+      shared: {}
+  keycloak:
+    networks:
+      shared: {}
+
+networks:
+  shared:
+    name: ${OP_SHARED_NETWORK:?set OP_SHARED_NETWORK in .env}
+    external: true

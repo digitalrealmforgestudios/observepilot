@@ -4,6 +4,10 @@
 # API:        http://localhost:${OP_API_PORT:-8080}   (agents enroll here)
 # Keycloak:   http://localhost:${OP_KEYCLOAK_PORT:-8081} (admin / admin)
 # Optional profiles: --profile traces (Tempo), --profile archive (MinIO), --profile grafana
+#
+# All state lives in named volumes, so `docker compose down` + `up` keeps the
+# data. Only `docker compose down -v` deletes it.
+# Production: see production/README.md (or README.md → Production installation).
 
 name: observepilot
 
@@ -27,7 +31,9 @@ services:
   redis:
     <<: *restart
     image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    # Short-lived state only (presence, locks, rate limits); AOF keeps it across restarts.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes: [redis:/data]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -78,6 +84,7 @@ services:
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"                  # internal discovery via http://keycloak:8081
     volumes:
       - ../observability/keycloak/observepilot-realm.json:/opt/keycloak/data/import/observepilot-realm.json:ro
+      - keycloak:/opt/keycloak/data       # dev-mode H2 database (users, sessions)
     ports: ["${OP_KEYCLOAK_PORT:-8081}:8081"]
 
   minio:
@@ -137,11 +144,15 @@ services:
     profiles: [grafana]
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes: [grafana:/var/lib/grafana]
     ports: ["${OP_GRAFANA_PORT:-3001}:3000"]
 
 volumes:
   postgres: {}
+  redis: {}
+  keycloak: {}
   victoriametrics: {}
   loki: {}
   tempo: {}
   minio: {}
+  grafana: {}

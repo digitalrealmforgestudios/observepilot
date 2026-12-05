@@ -33,11 +33,41 @@ func New(ctx context.Context, issuer, discoveryURL string, audiences []string) (
 		url = discoveryURL
 	}
 	provider, err := oidc.NewProvider(ctx, url)
+	if err != nil && url != issuer {
+		// The internal address is optional (e.g. a bundled Keycloak that is
+		// not deployed); fall back to the public issuer.
+		url = issuer
+		provider, err = oidc.NewProvider(ctx, issuer)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("oidc discovery for %s: %w", issuer, err)
 	}
-	v := provider.Verifier(&oidc.Config{SkipClientIDCheck: true})
+	cfg := &oidc.Config{SkipClientIDCheck: true}
+	v := provider.Verifier(cfg)
+	if url != issuer {
+		// Keycloak advertises jwks_uri under its public hostname. Fetch the
+		// signing keys through the internal address as well, so the API does
+		// not depend on reaching the public URL from inside the network.
+		var meta struct {
+			JWKS string `json:"jwks_uri"`
+		}
+		if err := provider.Claims(&meta); err == nil {
+			if jwks := InternalURL(meta.JWKS, issuer, discoveryURL); jwks != meta.JWKS {
+				v = oidc.NewVerifier(issuer, oidc.NewRemoteKeySet(ctx, jwks), cfg)
+			}
+		}
+	}
 	return &Verifier{verifier: v, audience: audiences}, nil
+}
+
+// InternalURL rewrites endpoint from the public issuer prefix to the internal
+// discovery prefix; other URLs are returned unchanged.
+func InternalURL(endpoint, issuer, discoveryURL string) string {
+	pub, internal := strings.TrimRight(issuer, "/"), strings.TrimRight(discoveryURL, "/")
+	if internal == "" || !strings.HasPrefix(endpoint, pub+"/") {
+		return endpoint
+	}
+	return internal + strings.TrimPrefix(endpoint, pub)
 }
 
 // Verify implements port.TokenVerifier.
@@ -56,6 +86,12 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (port.Claims, error) 
 	}
 	if err := tok.Claims(&c); err != nil {
 		return port.Claims{}, err
+	}
+	if c.Sub == "" {
+		// The subject is the user ID; never accept tokens without one. Since
+		// Keycloak 25 "sub" comes from the "basic" client scope, which the
+		// client must include in its default scopes.
+		return port.Claims{}, errors.New(`token has no "sub" claim (add the "basic" client scope to the Keycloak client)`)
 	}
 	if len(v.audience) > 0 && !v.accepts(tok.Audience, c.Azp) {
 		return port.Claims{}, errors.New("token audience not accepted")

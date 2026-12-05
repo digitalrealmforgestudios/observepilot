@@ -16,6 +16,7 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "implicitFlowEnabled": false,
+      "defaultClientScopes": ["basic", "profile", "email", "roles", "web-origins", "acr"],
       "redirectUris": ["http://localhost:3000/*", "https://dashboard.observe.example.com/*"],
       "webOrigins": ["+"],
       "attributes": { "pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "+" },
@@ -36,7 +37,7 @@
       "directAccessGrantsEnabled": false,
       "redirectUris": ["http://127.0.0.1:18765/*", "http://127.0.0.1/*", "http://localhost/*"],
       "attributes": { "pkce.code.challenge.method": "S256", "client.offline.session.max.lifespan": "2592000" },
-      "defaultClientScopes": ["openid", "profile", "email"],
+      "defaultClientScopes": ["basic", "profile", "email", "roles", "web-origins", "acr"],
       "optionalClientScopes": ["offline_access"],
       "protocolMappers": [
         {

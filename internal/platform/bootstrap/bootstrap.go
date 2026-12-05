@@ -115,7 +115,25 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ap
 		log.Warn("auth.mode=dev: a static development token is accepted; never use in production")
 		verifier = keycloak.Static{Token: cfg.Auth.DevToken, Claims: port.Claims{Subject: "dev-admin", Email: "admin@localhost", Name: "Development Admin"}}
 	} else {
-		v, err := keycloak.New(ctx, cfg.Auth.Issuer, cfg.Auth.Discovery, cfg.Auth.Audiences)
+		// Keycloak often starts after the API (same compose project or a
+		// restart of the shared instance): retry discovery for a while.
+		var (
+			v   *keycloak.Verifier
+			err error
+		)
+		deadline := time.Now().Add(2 * time.Minute)
+		for {
+			v, err = keycloak.New(ctx, cfg.Auth.Issuer, cfg.Auth.Discovery, cfg.Auth.Audiences)
+			if err == nil || time.Now().After(deadline) {
+				break
+			}
+			log.Warn("waiting for the identity provider", zap.String("issuer", cfg.Auth.Issuer), zap.Error(err))
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(3 * time.Second):
+			}
+		}
 		if err != nil {
 			return nil, err
 		}

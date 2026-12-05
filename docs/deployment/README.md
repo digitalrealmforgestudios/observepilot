@@ -2,16 +2,26 @@
 
 ## Production (single server, HTTPS)
 
-`deployments/docker/production/` contains the production overlay: Caddy with automatic Let's Encrypt
-certificates as the only public entry point (80/443), Keycloak in production mode backed by PostgreSQL, a
-realm whose redirect URIs come from `OP_DOMAIN`, and all other ports unpublished. Step-by-step guide:
-[README → Production installation](../../README.md#production-installation).
+`deployments/docker/production/` holds the production overlay. `.env` (from `production/.env.example`)
+selects the pieces through `COMPOSE_FILE` and `COMPOSE_PROFILES`:
+
+| File / profile | Purpose |
+|---|---|
+| `docker-compose.prod.yaml` | production settings: no published ports, `observepilot-*` aliases, external or bundled PostgreSQL / Keycloak |
+| `proxy-caddy.yaml` | Caddy with automatic Let's Encrypt certificates (ports 80/443) |
+| `proxy-traefik.yaml` | routes through an existing Traefik (`OP_TRAEFIK_NETWORK`, entry point, cert resolver) |
+| `shared-network.yaml` | joins the API to an existing Docker network (`OP_SHARED_NETWORK`) to reach existing PostgreSQL / Keycloak |
+| profile `bundled-postgres` | run PostgreSQL in the stack; otherwise `OP_POSTGRES_DSN` |
+| profile `bundled-keycloak` | run Keycloak (production mode, PostgreSQL-backed) at `auth.${OP_DOMAIN}`; otherwise `OP_AUTH_ISSUER` |
 
 ```bash
 cd deployments/docker
-cp production/.env.example .env && chmod 600 .env   # fill in OP_DOMAIN, passwords, e-mail
-docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml up -d --build
+cp production/.env.example .env && chmod 600 .env   # choose pieces, fill in values
+docker compose pull && docker compose up -d
 ```
+
+All state is in named volumes; `docker compose down` keeps it, `down -v` deletes it. Step-by-step guide:
+[README → Production installation](../../README.md#production-installation).
 
 ## Single node for evaluation (Docker Compose)
 

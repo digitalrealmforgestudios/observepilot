@@ -1,76 +1,102 @@
-# Production overrides for deployments/docker/docker-compose.yaml.
+# Production settings for deployments/docker/docker-compose.yaml.
+# Combine with ONE proxy file and select everything in .env (see .env.example):
 #
-#   cd deployments/docker
-#   cp production/.env.example .env && nano .env
-#   docker compose -f docker-compose.yaml -f production/docker-compose.prod.yaml up -d --build
+#   COMPOSE_FILE=docker-compose.yaml:production/docker-compose.prod.yaml:production/proxy-caddy.yaml
+#   COMPOSE_PROFILES=bundled-postgres,bundled-keycloak
 #
-# Adds Caddy (automatic HTTPS from Let's Encrypt) as the only public entry
-# point and removes every other published port. Requires Docker Compose 2.24+.
+#   cd deployments/docker && docker compose up -d
 #
-#   https://${OP_DOMAIN}            dashboard
-#   https://api.${OP_DOMAIN}        Platform API (CLI, agents, dashboard backend)
-#   https://ingest.${OP_DOMAIN}     OTLP ingest (agent telemetry)
-#   https://control.${OP_DOMAIN}    gRPC agent control stream
-#   https://auth.${OP_DOMAIN}       Keycloak (single sign-on)
+# PostgreSQL and Keycloak are optional:
+#   * profile bundled-postgres  → ObservePilot runs its own PostgreSQL
+#     otherwise                 → set OP_POSTGRES_DSN to your existing server
+#   * profile bundled-keycloak  → ObservePilot runs its own Keycloak (auth.${OP_DOMAIN})
+#     otherwise                 → set OP_AUTH_ISSUER to a realm on your existing Keycloak
+#
+# Every published port of the base file is removed; only the proxy is public.
+# Internal services get "observepilot-*" aliases so they never collide with
+# other applications' containers on shared networks. Requires Compose 2.24.4+.
 
 services:
-  caddy:
-    image: caddy:2.8
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    environment:
-      OP_DOMAIN: ${OP_DOMAIN:?set OP_DOMAIN in .env}
-      OP_ACME_EMAIL: ${OP_ACME_EMAIL:?set OP_ACME_EMAIL in .env}
-    volumes:
-      - ./production/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on: [api, dashboard, keycloak]
-
   postgres:
+    profiles: [bundled-postgres]
     environment:
-      POSTGRES_PASSWORD: ${OP_POSTGRES_PASSWORD:?set OP_POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${OP_POSTGRES_PASSWORD:-}
     volumes:
       # Creates the "keycloak" database on the first start of an empty volume.
       - ./production/initdb:/docker-entrypoint-initdb.d:ro
+    networks:
+      default: { aliases: [observepilot-postgres] }
 
   keycloak:
+    profiles: [bundled-keycloak]
     command: ["start", "--import-realm", "--http-port=8081"]
     environment:
       KC_DB: postgres
-      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
-      KC_DB_USERNAME: observepilot
-      KC_DB_PASSWORD: ${OP_POSTGRES_PASSWORD}
+      # Defaults to the bundled PostgreSQL; point it to an existing server if needed.
+      KC_DB_URL: ${OP_KEYCLOAK_DB_URL:-jdbc:postgresql://observepilot-postgres:5432/keycloak}
+      KC_DB_USERNAME: ${OP_KEYCLOAK_DB_USERNAME:-observepilot}
+      KC_DB_PASSWORD: ${OP_KEYCLOAK_DB_PASSWORD:-${OP_POSTGRES_PASSWORD:-}}
       KC_HOSTNAME: https://auth.${OP_DOMAIN}
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HTTP_ENABLED: "true"
       KC_PROXY_HEADERS: xforwarded
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${OP_KEYCLOAK_ADMIN_PASSWORD:?set OP_KEYCLOAK_ADMIN_PASSWORD in .env}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${OP_KEYCLOAK_ADMIN_PASSWORD:-}
       # Placeholders used by production/keycloak/observepilot-realm.json
       OP_DOMAIN: ${OP_DOMAIN}
-      OP_INITIAL_ADMIN_PASSWORD: ${OP_INITIAL_ADMIN_PASSWORD:?set OP_INITIAL_ADMIN_PASSWORD in .env}
-    volumes:
+      OP_INITIAL_ADMIN_PASSWORD: ${OP_INITIAL_ADMIN_PASSWORD:-}
+    volumes: !override
       - ./production/keycloak/observepilot-realm.json:/opt/keycloak/data/import/observepilot-realm.json:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
     ports: !reset []
-    depends_on:
-      postgres: { condition: service_healthy }
+    networks:
+      default: { aliases: [observepilot-keycloak] }
+
+  redis:
+    networks:
+      default: { aliases: [observepilot-redis] }
+  victoriametrics:
+    networks:
+      default: { aliases: [observepilot-victoriametrics] }
+  loki:
+    networks:
+      default: { aliases: [observepilot-loki] }
+  tempo:
+    networks:
+      default: { aliases: [observepilot-tempo] }
+  otel-collector:
+    networks:
+      default: { aliases: [observepilot-otel-collector] }
 
   api:
     environment:
-      OBSERVEPILOT_API_HTTP_PUBLIC_URL: https://api.${OP_DOMAIN}
+      OBSERVEPILOT_API_HTTP_PUBLIC_URL: https://api.${OP_DOMAIN:?set OP_DOMAIN in .env}
       OBSERVEPILOT_API_HTTP_CORS_ORIGINS: https://${OP_DOMAIN}
       OBSERVEPILOT_API_INGEST_PUBLIC_URL: https://ingest.${OP_DOMAIN}
+      OBSERVEPILOT_API_INGEST_COLLECTOR_URL: http://observepilot-otel-collector:4318
       OBSERVEPILOT_API_GRPC_PUBLIC_ADDRESS: control.${OP_DOMAIN}:443
-      OBSERVEPILOT_API_AUTH_ISSUER: https://auth.${OP_DOMAIN}/realms/observepilot
-      OBSERVEPILOT_API_AUTH_DISCOVERY_URL: http://keycloak:8081/realms/observepilot
+      # Existing PostgreSQL: OP_POSTGRES_DSN. Default: the bundled one.
+      OBSERVEPILOT_API_STORAGE_POSTGRES_DSN: ${OP_POSTGRES_DSN:-postgres://observepilot:${OP_POSTGRES_PASSWORD:-}@observepilot-postgres:5432/observepilot?sslmode=disable}
+      OBSERVEPILOT_API_REDIS_URL: redis://observepilot-redis:6379/0
+      OBSERVEPILOT_API_TELEMETRY_VICTORIAMETRICS_URL: http://observepilot-victoriametrics:8428
+      OBSERVEPILOT_API_TELEMETRY_LOKI_URL: http://observepilot-loki:3100
+      OBSERVEPILOT_API_TELEMETRY_TEMPO_URL: http://observepilot-tempo:3200
+      # Existing Keycloak: OP_AUTH_ISSUER (+ optional internal OP_AUTH_DISCOVERY_URL).
+      # Default: the bundled one. If the internal URL is unreachable the API
+      # falls back to the public issuer.
+      OBSERVEPILOT_API_AUTH_ISSUER: ${OP_AUTH_ISSUER:-https://auth.${OP_DOMAIN}/realms/observepilot}
+      OBSERVEPILOT_API_AUTH_DISCOVERY_URL: ${OP_AUTH_DISCOVERY_URL:-http://observepilot-keycloak:8081/realms/observepilot}
+    # Lets the API reach a PostgreSQL / Keycloak published on this host
+    # (e.g. OP_POSTGRES_DSN=postgres://…@host.docker.internal:5432/…).
+    extra_hosts: ["host.docker.internal:host-gateway"]
     ports: !reset []
+    # PostgreSQL and Keycloak may be external: the API waits for them itself.
+    depends_on: !override
+      redis: { condition: service_healthy }
+      otel-collector: { condition: service_started }
+    networks:
+      default: { aliases: [observepilot-api] }
 
   dashboard:
+    environment:
+      OBSERVEPILOT_API_URL: http://observepilot-api:8080
     ports: !reset []
-
-volumes:
-  caddy_data: {}
-  caddy_config: {}
