@@ -59,7 +59,7 @@ jobs:
       - uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"
-          args: release --snapshot --clean --skip=docker,sign,before
+          args: release --snapshot --clean --skip=sign,before
       - name: Expected installer assets exist
         run: |
           cd dist
