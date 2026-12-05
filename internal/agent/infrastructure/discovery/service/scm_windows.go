@@ -37,7 +37,7 @@ func (s *SCM) List(ctx context.Context) ([]resource.SystemServiceInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer m.Disconnect()
+	defer func() { _ = m.Disconnect() }()
 	names, err := m.ListServices()
 	if err != nil {
 		return nil, err

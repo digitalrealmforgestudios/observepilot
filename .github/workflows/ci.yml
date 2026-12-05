@@ -32,13 +32,45 @@ jobs:
             GOOS=$os GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null ./cmd/agent ./cmd/observe
           done
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        # golangci-lint v2 requires golangci-lint-action v7 or newer.
+        uses: golangci/golangci-lint-action@v8
         with:
-          version: latest
+          version: v2.15.0
           # Build golangci-lint with the project's Go toolchain; prebuilt
           # binaries may be built with an older Go than go.mod requires.
           install-mode: goinstall
-          args: --timeout=5m
+
+  release-dry-run:
+    # Builds every release artifact (archives, deb/rpm, checksums) without
+    # publishing, so .goreleaser.yaml problems surface before tagging.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: check
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean --skip=docker,sign,before
+      - name: Expected installer assets exist
+        run: |
+          cd dist
+          for f in checksums.txt \
+                   observe-agent_linux_amd64.tar.gz observe-agent_linux_arm64.tar.gz observe-agent_linux_armv7.tar.gz \
+                   observe-agent_darwin_amd64.tar.gz observe-agent_darwin_arm64.tar.gz observe-agent_windows_amd64.zip \
+                   observe_linux_amd64.tar.gz observe_darwin_arm64.tar.gz observe_windows_amd64.zip; do
+            test -f "$f" || { echo "missing release asset: $f"; ls; exit 1; }
+          done
+          ls observepilot-agent_*_linux_amd64.deb observepilot-agent_*_linux_amd64.rpm
+          tar -tzf observe-agent_linux_amd64.tar.gz | grep -qx observe-agent
 
   postgres-integration:
     runs-on: ubuntu-latest
@@ -94,3 +126,5 @@ jobs:
         run: kubectl kustomize deployments/kubernetes/agent > /dev/null
       - name: Shell syntax
         run: sh -n packaging/linux/install-agent.sh && sh -n packaging/darwin/install.sh
+      - name: Lint shell scripts
+        run: shellcheck -S warning packaging/linux/*.sh packaging/darwin/install.sh scripts/*.sh

@@ -77,10 +77,10 @@ type ServerStream interface {
 
 type serverStream struct{ grpc.ServerStream }
 
-func (s *serverStream) Send(m *ControlMessage) error { return s.ServerStream.SendMsg(m) }
+func (s *serverStream) Send(m *ControlMessage) error { return s.SendMsg(m) }
 func (s *serverStream) Recv() (*AgentMessage, error) {
 	m := new(AgentMessage)
-	if err := s.ServerStream.RecvMsg(m); err != nil {
+	if err := s.RecvMsg(m); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -117,10 +117,10 @@ type ClientStream interface {
 
 type clientStream struct{ grpc.ClientStream }
 
-func (c *clientStream) Send(m *AgentMessage) error { return c.ClientStream.SendMsg(m) }
+func (c *clientStream) Send(m *AgentMessage) error { return c.SendMsg(m) }
 func (c *clientStream) Recv() (*ControlMessage, error) {
 	m := new(ControlMessage)
-	if err := c.ClientStream.RecvMsg(m); err != nil {
+	if err := c.RecvMsg(m); err != nil {
 		return nil, err
 	}
 	return m, nil

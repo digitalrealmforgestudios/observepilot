@@ -5,6 +5,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -114,21 +115,10 @@ func (d *Discovery) Capabilities(ctx context.Context) []collector.Capability {
 	c := collector.Capability{Name: "service_manager:" + d.lister.mgr.Name(), Status: contract.CapabilitySupported}
 	switch {
 	case err == nil:
-	case err == collector.ErrPermissionDenied:
+	case errors.Is(err, collector.ErrPermissionDenied):
 		c.Status, c.Detail = contract.CapabilityPermissionDenied, "agent cannot query the service manager; grant D-Bus / launchctl access"
 	default:
 		c.Status, c.Detail = contract.CapabilityUnavailable, err.Error()
 	}
 	return []collector.Capability{c}
-}
-
-// noopManager is used on platforms without a supported service manager.
-type noopManager struct{ name string }
-
-func (n noopManager) Name() string { return n.name }
-func (n noopManager) Available(context.Context) error {
-	return collector.ErrUnavailable
-}
-func (n noopManager) List(context.Context) ([]resource.SystemServiceInfo, error) {
-	return nil, collector.ErrUnavailable
 }

@@ -360,8 +360,7 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ag
 	}
 	remote := appcontrol.NewRemoteConfigService(log.Named("config"), client, identity, applier, filepath.Join(cfg.Agent.DataDir, "remote-config.json"))
 
-	var stream appcontrol.ControlStream
-	stream = infracontrol.NewGRPCStream(log.Named("control"), tlsCfg, cfg.Platform.TLS.GRPCInsecure, version)
+	var stream appcontrol.ControlStream = infracontrol.NewGRPCStream(log.Named("control"), tlsCfg, cfg.Platform.TLS.GRPCInsecure, version)
 
 	up := upgrade.New(log.Named("upgrade"), cfg.Upgrade.Enabled, client, identity, httpClient, version)
 	selfStats := func() (float64, uint64) {
