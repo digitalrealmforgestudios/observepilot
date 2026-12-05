@@ -137,5 +137,8 @@ func Defaults() map[string]any {
 
 		"upgrade.enabled":        false,
 		"upgrade.check_interval": "1h",
+
+		"actions.enabled": false,
+		"actions.allow":   []string{},
 	}
 }

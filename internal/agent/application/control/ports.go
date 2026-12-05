@@ -52,6 +52,8 @@ type StreamHandler interface {
 	OnConfigChanged(version int64)
 	OnRotateCredential()
 	OnUpgradeAvailable(version string)
+	// OnTask runs an on-demand task and returns its result (blocking).
+	OnTask(task contract.AgentTask) contract.AgentTaskResult
 }
 
 // ControlStream is the port for the bidirectional gRPC control stream.

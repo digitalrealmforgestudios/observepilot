@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Boxes, Layers, ListTree, Network, ScrollText, Server, ShipWheel, Zap } from "lucide-react";
+import { Boxes, FileCode2, KeyRound, Layers, ListTree, Network, ScrollText, Server, ShipWheel, Zap } from "lucide-react";
+import { K8sExplorer } from "./k8s-explorer";
 import { useApi } from "@/hooks/use-api";
 import { DashboardRow, PageHeader } from "@/components/layouts/app-shell";
 import { DataTable } from "@/components/tables/data-table";
@@ -15,7 +16,7 @@ import { useTimeRange } from "@/lib/ui-state";
 import { promEscape, titleCase } from "@/lib/utils";
 import type { Page, Resource } from "@/types/api";
 
-type Tab = "clusters" | "nodes" | "namespaces" | "pods" | "workloads" | "events" | "logs";
+type Tab = "clusters" | "nodes" | "namespaces" | "pods" | "workloads" | "explorer" | "configmaps" | "events" | "logs";
 
 const PHASE_COLORS: Record<string, string> = { Running: SEMANTIC.ok, Succeeded: SEMANTIC.info, Pending: SEMANTIC.warn, Failed: SEMANTIC.crit, Unknown: SEMANTIC.muted };
 
@@ -149,6 +150,8 @@ export function KubernetesView() {
               { id: "nodes", label: "Nodes", count: nodeList.length, icon: Server },
               { id: "namespaces", label: "Namespaces", count: namespaces.data?.total, icon: ListTree },
               { id: "clusters", label: "Clusters", count: clusters.data?.total, icon: Network },
+              { id: "explorer", label: "Explorer & YAML", icon: FileCode2 },
+              { id: "configmaps", label: "ConfigMaps", icon: KeyRound },
               { id: "events", label: "Events", icon: Zap },
               { id: "logs", label: "Container logs", icon: ScrollText },
             ]}
@@ -172,6 +175,8 @@ export function KubernetesView() {
             {tab === "nodes" && <DataTable data={nodeList} columns={columns.k8sNode} />}
             {tab === "namespaces" && <DataTable data={namespaces.data?.items ?? []} columns={columns.k8sNamespace} />}
             {tab === "clusters" && <DataTable data={clusters.data?.items ?? []} columns={columns.k8sCluster} />}
+            {tab === "explorer" && <K8sExplorer initialKind="deployment" />}
+            {tab === "configmaps" && <K8sExplorer key="cm" initialKind="configmap" />}
             {tab === "events" && <LogViewer filter={{ source: "kubernetes_events", namespace: ns || undefined }} />}
             {tab === "logs" && (
               <div className="space-y-2">

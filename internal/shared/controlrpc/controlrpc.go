@@ -10,6 +10,8 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/encoding"
+
+	"github.com/digitalrealmforgestudios/observepilot/internal/shared/contract"
 )
 
 // CodecName is the gRPC content-subtype used by the control stream.
@@ -23,11 +25,15 @@ const (
 	AgentHello  = "hello"
 	AgentStatus = "status"
 	AgentAck    = "ack"
+	// AgentTaskResult answers a ControlTask (AckID = task ID).
+	AgentTaskResult = "task_result"
 
 	ControlConfigChanged    = "config_changed"
 	ControlRotateCredential = "rotate_credential"
 	ControlUpgradeAvailable = "upgrade_available"
 	ControlPing             = "ping"
+	// ControlTask asks the agent to run an on-demand task (contract.AgentTask).
+	ControlTask = "task"
 )
 
 // Metadata keys used to authenticate the stream.
@@ -44,6 +50,8 @@ type AgentMessage struct {
 	ConfigVersion int64           `json:"config_version,omitempty"`
 	Status        json.RawMessage `json:"status,omitempty"`
 	AckID         string          `json:"ack_id,omitempty"`
+	// Result of a ControlTask (Type = task_result).
+	Result *contract.AgentTaskResult `json:"result,omitempty"`
 }
 
 // ControlMessage is sent from the platform to the agent.
@@ -53,6 +61,8 @@ type ControlMessage struct {
 	ConfigVersion  int64  `json:"config_version,omitempty"`
 	Version        string `json:"version,omitempty"`
 	ServerTimeUnix int64  `json:"server_time_unix,omitempty"`
+	// Task to run (Type = task).
+	Task *contract.AgentTask `json:"task,omitempty"`
 }
 
 type jsonCodec struct{}

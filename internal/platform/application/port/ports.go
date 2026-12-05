@@ -202,9 +202,14 @@ type Bus interface {
 type AgentCommand struct {
 	AgentID       string // empty = all agents of the project
 	ProjectID     string
-	Type          string // config_changed, rotate_credential, upgrade_available
+	Type          string // config_changed, rotate_credential, upgrade_available, task, task_result
 	ConfigVersion int64
 	Version       string
+	// On-demand tasks: Type "task" carries Task to the replica holding the
+	// agent's stream; Type "task_result" carries Result back to the waiting replica.
+	TaskID string                    `json:",omitempty"`
+	Task   *contract.AgentTask       `json:",omitempty"`
+	Result *contract.AgentTaskResult `json:",omitempty"`
 }
 
 // Notifier delivers alert notifications.

@@ -21,6 +21,7 @@ import (
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/application/discovery"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/application/pipeline"
 	agentruntime "github.com/digitalrealmforgestudios/observepilot/internal/agent/application/runtime"
+	apptasks "github.com/digitalrealmforgestudios/observepilot/internal/agent/application/tasks"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/domain/collector"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/domain/event"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/domain/resource"
@@ -48,6 +49,7 @@ import (
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/logging"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/otel"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/system"
+	infratasks "github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/tasks"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/upgrade"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/interfaces/health"
 	"github.com/digitalrealmforgestudios/observepilot/internal/shared/buildinfo"
@@ -361,6 +363,7 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ag
 	remote := appcontrol.NewRemoteConfigService(log.Named("config"), client, identity, applier, filepath.Join(cfg.Agent.DataDir, "remote-config.json"))
 
 	var stream appcontrol.ControlStream = infracontrol.NewGRPCStream(log.Named("control"), tlsCfg, cfg.Platform.TLS.GRPCInsecure, version)
+	taskRunner := buildTasks(log.Named("tasks"), cfg)
 
 	up := upgrade.New(log.Named("upgrade"), cfg.Upgrade.Enabled, client, identity, httpClient, version)
 	selfStats := func() (float64, uint64) {
@@ -371,7 +374,7 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ag
 	rtm := agentruntime.New(agentruntime.Components{
 		Log: log, Version: version, Mode: cfg.Agent.Mode, Hostname: hostInfo.Hostname,
 		Discovery: mgr, Scheduler: sched, Supervisor: sup, Lifecycle: lifecycle, Pipeline: pipe,
-		Identity: identity, Client: client, RemoteConfig: remote, Stream: stream, Capabilities: reporters,
+		Identity: identity, Client: client, RemoteConfig: remote, Stream: stream, Tasks: taskRunner, Capabilities: reporters,
 		SelfStats: selfStats, Upgrader: up, HeartbeatEvery: cfg.Heartbeat.Interval,
 		OnCredentials: func(c appcontrol.Credentials) {
 			ingest := c.IngestURL
@@ -525,4 +528,27 @@ func (w *wiring) integrations(st *integration.Status) {
 	for _, p := range ic.Probes.DNS {
 		reg(&integration.DNSProbe{ID: p.Name, Host: p.Host, Server: p.Server, Type: p.Type, Timeout: p.Timeout, Sink: w.sink, Status: st}, "probe-dns", p.Name, p.Interval)
 	}
+}
+
+// buildTasks registers the on-demand task handlers for the agent mode.
+// Write actions stay disabled unless enabled in the local agent.yaml.
+func buildTasks(log *zap.Logger, cfg *configuration.Config) *apptasks.Runner {
+	r := apptasks.NewRunner(log, cfg.Agent.Mode, cfg.Actions, cfg.Actions.Enabled, cfg.Actions.Allow)
+	if cfg.Agent.Mode != contract.AgentModeCluster {
+		fw := infratasks.NewFirewall(cfg.Agent.HostRoot, cfg.Actions.Allows(contract.ActionGroupFirewall))
+		r.Register(infratasks.NewDockerInspect(cfg.Collectors.Docker.Endpoint), infratasks.NewNetConnections(), fw.Status(), fw.Rule(), fw.State())
+	}
+	if cfg.Agent.Mode == contract.AgentModeCluster {
+		restCfg, err := k8sdisc.RestConfig(cfg.Collectors.Kubernetes.Kubeconfig)
+		if err == nil {
+			if k, err := infratasks.NewKubernetes(restCfg); err == nil {
+				r.Register(k.Handlers()...)
+			} else {
+				log.Warn("kubernetes tasks unavailable", zap.Error(err))
+			}
+		} else {
+			log.Warn("kubernetes tasks unavailable", zap.Error(err))
+		}
+	}
+	return r
 }

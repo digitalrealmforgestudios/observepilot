@@ -1,0 +1,50 @@
+# OPT-IN write permissions for remote Kubernetes actions from the ObservePilot
+# dashboard / API: pod eviction, server-side apply and rollout restart.
+#
+# NOT part of the default kustomization. Apply it only if you want operators
+# with the infra:operate permission (organization admins / owners) to change
+# workloads, and also enable the actions on the cluster collector:
+#
+#   kubectl apply -f deployments/kubernetes/agent/rbac-actions.yaml
+#   # config.yaml (cluster collector):  actions: { enabled: true, allow: [kubernetes] }
+#
+# Every action is recorded in the platform audit log. Secrets are excluded on
+# purpose: ObservePilot never reads or writes them. Narrow the resource list
+# (or switch the ClusterRoleBinding to per-namespace RoleBindings) to limit
+# the blast radius further.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: observepilot-cluster-actions
+rules:
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["configmaps", "services", "serviceaccounts", "persistentvolumeclaims"]
+    verbs: ["get", "create", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets", "daemonsets"]
+    verbs: ["get", "create", "patch", "update"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "create", "patch", "update"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "create", "patch", "update"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "create", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: observepilot-cluster-actions
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: observepilot-cluster-actions
+subjects:
+  - kind: ServiceAccount
+    name: observepilot-cluster-collector
+    namespace: observepilot

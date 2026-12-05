@@ -9,7 +9,7 @@ import { DashboardRow, PageHeader } from "@/components/layouts/app-shell";
 import { DataTable } from "@/components/tables/data-table";
 import { columns } from "@/components/infrastructure/resource-columns";
 import { StatusBadge } from "@/components/infrastructure/status";
-import { LogViewer } from "@/components/infrastructure/log-viewer";
+import { ContainerDrawer } from "@/components/docker/container-drawer";
 import { MetricPanel, MetricStat, Panel, StatPanel } from "@/components/panels/panel";
 import { BarGauge, Donut, Meter, Sparkline } from "@/components/charts/viz";
 import { SEMANTIC } from "@/components/charts/echarts";
@@ -246,102 +246,6 @@ function EnginesTab({ rows }: { rows: Resource[] }) {
           </Panel>
         );
       })}
-    </div>
-  );
-}
-
-function ContainerDrawer({ container: c, onClose }: { container: Resource; onClose: () => void }) {
-  const { rateWindow: w } = useTimeRange();
-  const id = promEscape(c.attributes?.["container.id"] ?? "");
-  const sel = `{container_id="${id}"}`;
-  const a = c.attributes ?? {};
-  const g = `ctr-${id.slice(0, 12)}`;
-  return (
-    <div className="fixed inset-0 z-50 flex justify-end">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" onClick={onClose} />
-      <div className="relative flex h-full w-full max-w-5xl flex-col overflow-y-auto border-l bg-background shadow-2xl">
-        <div className="sticky top-0 z-10 flex items-center gap-3 border-b bg-background/90 px-5 py-3 backdrop-blur">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg border bg-panel">
-            <Box className="h-4 w-4 text-primary" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="truncate font-semibold">{c.name}</span>
-              <StatusBadge status={c.state} />
-            </div>
-            <div className="truncate text-xs text-muted-foreground">{a["container.image.name"]}</div>
-          </div>
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close">
-            <X className="h-4 w-4" />
-          </Button>
-        </div>
-        <div className="space-y-3 p-5">
-          <Panel>
-            <DefinitionList
-              columns={4}
-              items={[
-                ["Container ID", <span key="id" className="font-mono text-xs">{(a["container.id"] ?? "").slice(0, 12)}</span>],
-                ["Started", a["container.started_at"] ? timeAgo(a["container.started_at"]) : "—"],
-                ["Restarts", a["container.restart_count"] ?? "0"],
-                ["Restart policy", a["container.restart_policy"]],
-                ["Compose", [a["compose.project"], a["compose.service"]].filter(Boolean).join(" / ") || "—"],
-                ["Networks", a["container.networks"]],
-                ["Ports", a["container.ports"] || "—"],
-                ["Log driver", a["container.log_driver"]],
-              ]}
-            />
-          </Panel>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <MetricStat title="CPU" query={`sum(container_cpu_utilization${sel})`} unit="percent" thresholds={{ warn: 0.75, crit: 0.9 }} />
-            <MetricStat title="Memory" query={`sum(container_memory_usage${sel})`} unit="bytes" color="#B877D9" />
-            <MetricStat title="Memory of limit" query={`max(container_memory_utilization${sel})`} unit="percent" thresholds={{ warn: 0.8, crit: 0.95 }} sparkMax={1} />
-            <MetricStat title="Processes" query={`max(container_pids_count${sel})`} unit="count" color="#5AC8C8" />
-          </div>
-          <div className="grid gap-3 lg:grid-cols-2">
-            <MetricPanel title="CPU" queries={[{ query: `sum(container_cpu_utilization${sel})`, name: "cpu" }]} unit="percent" min={0} height={170} group={g} />
-            <MetricPanel
-              title="Memory"
-              queries={[
-                { query: `sum(container_memory_usage${sel})`, name: "usage" },
-                { query: `max(container_memory_limit${sel})`, name: "limit" },
-              ]}
-              unit="bytes"
-              min={0}
-              area={false}
-              colors={{ usage: "#B877D9", limit: "#F2495C" }}
-              height={170}
-              group={g}
-            />
-            <MetricPanel
-              title="Network"
-              queries={[
-                { query: `sum(rate(container_network_io{container_id="${id}",direction="receive"}[${w}]))`, name: "receive" },
-                { query: `sum(rate(container_network_io{container_id="${id}",direction="transmit"}[${w}]))`, name: "transmit" },
-              ]}
-              unit="bits"
-              min={0}
-              colors={{ receive: "#73BF69", transmit: "#5794F2" }}
-              height={170}
-              group={g}
-            />
-            <MetricPanel
-              title="Block I/O"
-              queries={[{ query: `sum by (direction) (rate(container_blockio_io${sel}[${w}]))`, name: (l) => l.direction ?? "io" }]}
-              unit="bytesRate"
-              min={0}
-              colors={{ read: "#5AC8C8", write: "#FF9830" }}
-              height={170}
-              group={g}
-            />
-          </div>
-          <Panel title="Logs" description="stdout / stderr of this container.">
-            <LogViewer filter={{ container: c.name, source: "docker" }} height={380} />
-          </Panel>
-          <div className="text-right text-[11px] text-muted-foreground">
-            uptime {formatDuration(a["container.started_at"] ? (Date.now() - new Date(a["container.started_at"]).getTime()) / 1000 : undefined)} · first seen {timeAgo(c.first_seen)}
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

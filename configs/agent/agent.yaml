@@ -146,3 +146,15 @@ integrations:
 upgrade:
   enabled: false             # opt-in self upgrade (checksum verified)
   check_interval: 1h
+
+# Remote write actions triggered from the dashboard / API. OFF by default:
+# without this section the agent only answers read-only requests (container
+# inspect, connections, firewall rules, Kubernetes YAML). Each enabled group
+# also needs OS privileges / RBAC (see docs/agent/remote-actions.md):
+#   firewall   – add / delete UFW rules, enable / disable / reload
+#                (capability profile "firewall-admin": the agent runs as root)
+#   kubernetes – evict pods, server-side apply YAML, rollout restart
+#                (cluster collector + deployments/kubernetes/agent/rbac-actions.yaml)
+actions:
+  enabled: false
+  allow: []                  # e.g. [firewall] or [kubernetes]

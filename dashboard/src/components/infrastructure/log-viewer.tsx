@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Download, Pause, Play, Search, WrapText } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, ChevronRight, Download, Pause, Play, Search, WrapText } from "lucide-react";
 import { openStream } from "@/lib/api/client";
 import { useApi } from "@/hooks/use-api";
 import { useScope } from "@/lib/api/scope";
 import { useTimeRange } from "@/lib/ui-state";
-import { Button, ErrorBox, Segmented } from "@/components/ui";
+import { Button, ErrorBox, Segmented, Select } from "@/components/ui";
 import { baseTooltip, useEChart } from "@/components/charts/echarts";
 import { cn } from "@/lib/utils";
 import type { LogEntry, LogQueryResult } from "@/types/api";
@@ -18,7 +18,11 @@ export interface LogFilter {
   namespace?: string;
   pod?: string;
   service?: string;
+  /** Raw LogQL (must start with a stream selector); overrides the label filters. */
+  query?: string;
 }
+
+type SearchMode = "contains" | "icontains" | "regex" | "not_contains";
 
 type Level = "error" | "warn" | "info" | "debug" | "other";
 
@@ -47,13 +51,27 @@ export function levelOf(e: LogEntry): Level {
 const sourceOf = (e: LogEntry) => e.labels.container_name || e.labels.k8s_pod_name || e.labels.service_name || e.labels.unit || e.labels.host_name || e.labels.filename || "—";
 
 /** Log list with volume histogram, search, severity, live tail (SSE) and export. */
-export function LogViewer({ filter, height = 480, showHistogram = true }: { filter: LogFilter; height?: number; showHistogram?: boolean }) {
+export function LogViewer({
+  filter,
+  height = 480,
+  showHistogram = true,
+  onFilter,
+}: {
+  filter: LogFilter;
+  height?: number;
+  showHistogram?: boolean;
+  /** Enables clickable source facets (container / pod / service). */
+  onFilter?: (patch: Partial<LogFilter>) => void;
+}) {
   const { params } = useScope();
   const { range, rangeSeconds } = useTimeRange();
   const [search, setSearch] = useState("");
   const [debounced, setDebounced] = useState("");
   const [severity, setSeverity] = useState<"" | "error" | "warn" | "info" | "debug">("");
   const [live, setLive] = useState(false);
+  const [order, setOrder] = useState<"desc" | "asc">("desc");
+  const [mode, setMode] = useState<SearchMode>("icontains");
+  const [limit, setLimit] = useState(1000);
   const [wrap, setWrap] = useState(true);
   const [tail, setTail] = useState<LogEntry[]>([]);
   const [streamErr, setStreamErr] = useState<string>();
@@ -65,7 +83,7 @@ export function LogViewer({ filter, height = 480, showHistogram = true }: { filt
     return () => clearTimeout(t);
   }, [search]);
 
-  const q = { ...filter, search: debounced, severity, since: range, limit: 1000 };
+  const q = { ...filter, search: debounced, search_mode: debounced ? mode : undefined, severity, since: range, limit, direction: order === "asc" ? "forward" : undefined };
   const hist = useApi<LogQueryResult>(live ? null : "/logs", q);
 
   useEffect(() => {
@@ -76,11 +94,11 @@ export function LogViewer({ filter, height = 480, showHistogram = true }: { filt
     let cancelled = false;
     openStream(
       "/logs/stream",
-      { ...params, ...filter, search: debounced, severity },
+      { ...params, ...filter, search: debounced, search_mode: debounced ? mode : undefined, severity },
       (data) => {
         try {
           const e = JSON.parse(data) as LogEntry;
-          setTail((t) => [...t.slice(-1999), e]);
+          setTail((t) => [...t.slice(-4999), e]);
         } catch {
           /* ignore */
         }
@@ -95,13 +113,31 @@ export function LogViewer({ filter, height = 480, showHistogram = true }: { filt
       close?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live, JSON.stringify(filter), debounced, severity, params.org, params.project]);
+  }, [live, JSON.stringify(filter), debounced, mode, severity, params.org, params.project]);
 
   useEffect(() => {
-    if (live) bottom.current?.scrollIntoView({ block: "end" });
-  }, [tail, live]);
+    if (live && order === "asc") bottom.current?.scrollIntoView({ block: "end" });
+  }, [tail, live, order]);
 
-  const entries = useMemo(() => (live ? tail : [...(hist.data?.entries ?? [])].reverse()), [live, tail, hist.data]);
+  // The API returns the newest lines first (backward) or the oldest first (forward).
+  const entries = useMemo(() => (live ? (order === "desc" ? [...tail].reverse() : tail) : (hist.data?.entries ?? [])), [live, tail, hist.data, order]);
+  const facets = useMemo(() => {
+    const m = new Map<string, { label: string; patch: Partial<LogFilter>; n: number }>();
+    for (const e of entries) {
+      const l = e.labels;
+      const [key, label, patch] = l.container_name
+        ? [`c:${l.container_name}`, `container ${l.container_name}`, { container: l.container_name }]
+        : l.k8s_pod_name
+          ? [`p:${l.k8s_namespace_name}/${l.k8s_pod_name}`, `pod ${l.k8s_namespace_name}/${l.k8s_pod_name}`, { namespace: l.k8s_namespace_name, pod: l.k8s_pod_name }]
+          : l.service_name
+            ? [`s:${l.service_name}`, `service ${l.service_name}`, { service: l.service_name }]
+            : [`h:${l.log_source ?? "other"}`, l.log_source ?? "other", { source: l.log_source }];
+      const cur = m.get(key);
+      if (cur) cur.n++;
+      else m.set(key, { label, patch, n: 1 });
+    }
+    return [...m.values()].sort((a, b) => b.n - a.n).slice(0, 12);
+  }, [entries]);
   const counts = useMemo(() => {
     const c: Record<Level, number> = { error: 0, warn: 0, info: 0, debug: 0, other: 0 };
     entries.forEach((e) => c[levelOf(e)]++);
@@ -130,6 +166,12 @@ export function LogViewer({ filter, height = 480, showHistogram = true }: { filt
             className="h-8 w-full rounded-md border border-border bg-panel-2 pl-8 pr-3 text-xs outline-none placeholder:text-muted-foreground hover:border-border-strong focus:border-primary/60 focus:ring-2 focus:ring-primary/20"
           />
         </div>
+        <Select value={mode} onChange={(e) => setMode(e.target.value as SearchMode)} className="h-8 text-xs" aria-label="Search mode">
+          <option value="icontains">contains (any case)</option>
+          <option value="contains">contains (exact case)</option>
+          <option value="regex">regex</option>
+          <option value="not_contains">does not contain</option>
+        </Select>
         <Segmented
           value={severity}
           onChange={setSeverity}
@@ -142,6 +184,17 @@ export function LogViewer({ filter, height = 480, showHistogram = true }: { filt
           ]}
         />
         <div className="ml-auto flex items-center gap-1.5">
+          <Button variant="outline" size="sm" onClick={() => setOrder((o) => (o === "desc" ? "asc" : "desc"))} title="Sort order">
+            {order === "desc" ? <ArrowDownWideNarrow className="h-3.5 w-3.5" /> : <ArrowUpNarrowWide className="h-3.5 w-3.5" />}
+            {order === "desc" ? "Newest first" : "Oldest first"}
+          </Button>
+          <Select value={String(limit)} onChange={(e) => setLimit(Number(e.target.value))} disabled={live} className="h-8 text-xs" aria-label="Max lines">
+            {[200, 500, 1000, 2000, 5000].map((n) => (
+              <option key={n} value={n}>
+                {n} lines
+              </option>
+            ))}
+          </Select>
           <Button variant="ghost" size="icon-sm" onClick={() => setWrap((w) => !w)} aria-label="Toggle line wrap" title="Wrap lines" className={wrap ? "text-primary" : ""}>
             <WrapText className="h-3.5 w-3.5" />
           </Button>
@@ -163,7 +216,7 @@ export function LogViewer({ filter, height = 480, showHistogram = true }: { filt
           </span>
         ) : (
           <span>
-            {entries.length} lines{entries.length >= 1000 ? " (latest 1000)" : ""} · {range}
+            {entries.length} lines{entries.length >= limit ? ` (${order === "desc" ? "newest" : "oldest"} ${limit})` : ""} · {range} · {order === "desc" ? "newest first" : "oldest first"}
           </span>
         )}
         {(Object.keys(counts) as Level[]).map((l) =>
@@ -181,6 +234,21 @@ export function LogViewer({ filter, height = 480, showHistogram = true }: { filt
         )}
       </div>
 
+      {onFilter && facets.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="text-muted-foreground">Sources:</span>
+          {facets.map((f) => (
+            <button
+              key={f.label}
+              onClick={() => onFilter(f.patch)}
+              className="rounded-md border border-border bg-panel-2 px-1.5 py-0.5 hover:border-primary/60 hover:text-primary"
+              title="Filter to this source"
+            >
+              {f.label} <span className="tabular-nums text-muted-foreground">{f.n}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {hist.error && <ErrorBox error={hist.error} />}
       {streamErr && <ErrorBox error={streamErr} />}
       <div className="panel overflow-auto font-mono text-[12px] leading-5" style={{ height }}>

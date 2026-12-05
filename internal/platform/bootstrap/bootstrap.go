@@ -193,14 +193,16 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ap
 		}
 	}
 
+	taskSvc := agentapp.NewTaskService(store, bus, auditSvc, log.Named("tasks"), now)
 	app.handler = &handler.Handler{
-		Log: log, Store: store, Auth: authSvc, Orgs: orgapp.NewService(store, auditSvc, now), Agents: agentSvc,
+		Tasks: taskSvc,
+		Log:   log, Store: store, Auth: authSvc, Orgs: orgapp.NewService(store, auditSvc, now), Agents: agentSvc,
 		Servers: serverapp.NewService(store, auditSvc, now), Inventory: invSvc, Telemetry: telemetry.NewService(metrics, logs, now),
 		Alerts: alertSvc, Audit: auditSvc, Ingest: ingest.NewService(fwd, limiter, store, cfg.Ingest.MaxBytes),
 		AuthInfo: handler.AuthInfo{Mode: cfg.Auth.Mode, Issuer: cfg.Auth.Issuer, CLIClientID: cfg.Auth.CLIClient, WebClientID: cfg.Auth.WebClient},
 		Version:  buildinfo.Version, Checks: checks, Now: now,
 	}
-	app.control = controlgrpc.NewControlServer(log.Named("control"), agentSvc, bus)
+	app.control = controlgrpc.NewControlServer(log.Named("control"), agentSvc, taskSvc, bus)
 	log.Info("platform wired", zap.String("organization", org.Slug), zap.String("project", proj.Slug), zap.String("storage", cfg.Storage.Driver))
 	return app, nil
 }

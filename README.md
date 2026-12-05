@@ -828,6 +828,12 @@ In the [production setup](#production-installation) these sit behind Caddy and o
 
 Please report vulnerabilities privately through
 [GitHub Security Advisories](https://github.com/digitalrealmforgestudios/observepilot/security/advisories/new) rather than public issues.
+- **Remote actions are opt-in.** The dashboard can inspect containers, list connections, firewall rules
+  and Kubernetes YAML on demand (read-only). Changing UFW rules or evicting / applying Kubernetes objects is
+  **disabled by default** and needs the server owner's opt-in in the local `agent.yaml`, the matching
+  privileges (`firewall-admin` profile, `rbac-actions.yaml`) and the `infra:operate` permission (admin /
+  owner). Every action is audited; Secrets are never read. See [docs/agent/remote-actions.md](docs/agent/remote-actions.md).
+
 
 ## Troubleshooting
 
@@ -914,6 +920,7 @@ writes `checksums.txt` and signs it with cosign (keyless). The installers downlo
 | Architecture | [docs/architecture/overview.md](docs/architecture/overview.md) |
 | Agent — modes, discovery, metrics, logs | [docs/agent/README.md](docs/agent/README.md) |
 | Agent capability profiles | [docs/agent/capability-profiles.md](docs/agent/capability-profiles.md) |
+| Remote actions (firewall, Kubernetes) and on-demand tasks | [docs/agent/remote-actions.md](docs/agent/remote-actions.md) |
 | Integrations and SDK | [docs/agent/integrations-sdk.md](docs/agent/integrations-sdk.md) |
 | Deployment, HA, retention, backup | [docs/deployment/README.md](docs/deployment/README.md) |
 | REST API | [docs/api/README.md](docs/api/README.md) · [OpenAPI](api/openapi/observepilot.yaml) |

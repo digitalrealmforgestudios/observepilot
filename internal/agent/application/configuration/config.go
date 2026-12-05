@@ -44,6 +44,7 @@ type Config struct {
 	Collectors   CollectorsConfig   `mapstructure:"collectors"`
 	Integrations IntegrationsConfig `mapstructure:"integrations"`
 	Upgrade      UpgradeConfig      `mapstructure:"upgrade"`
+	Actions      ActionsConfig      `mapstructure:"actions"`
 }
 
 // AgentConfig holds identity-related settings.
@@ -297,6 +298,29 @@ type UpgradeConfig struct {
 	CheckInterval time.Duration `mapstructure:"check_interval"`
 }
 
+// ActionsConfig gates remote write actions triggered from the platform
+// (firewall rules, Kubernetes evict / apply / restart). Disabled by default:
+// the agent only answers read-only tasks unless explicitly enabled here, and
+// the required OS privileges / RBAC must be granted separately (capability
+// profile "firewall-admin", deployments/kubernetes/agent/rbac-actions.yaml).
+type ActionsConfig struct {
+	Enabled bool     `mapstructure:"enabled"`
+	Allow   []string `mapstructure:"allow"` // action groups: firewall, kubernetes
+}
+
+// Allows reports whether an action group may run.
+func (a ActionsConfig) Allows(group string) bool {
+	if !a.Enabled {
+		return false
+	}
+	for _, g := range a.Allow {
+		if g == group || g == "*" {
+			return true
+		}
+	}
+	return false
+}
+
 // Validate checks the configuration for obvious mistakes.
 func (c *Config) Validate() error {
 	switch c.Agent.Mode {
@@ -306,6 +330,13 @@ func (c *Config) Validate() error {
 	}
 	if c.Agent.DataDir == "" {
 		return fmt.Errorf("agent.data_dir is required")
+	}
+	for _, g := range c.Actions.Allow {
+		switch g {
+		case contract.ActionGroupFirewall, contract.ActionGroupKubernetes, "*":
+		default:
+			return fmt.Errorf("actions.allow: unknown action group %q (firewall, kubernetes)", g)
+		}
 	}
 	if c.Buffer.MaxBytes < 1<<20 {
 		return fmt.Errorf("buffer.max_bytes must be at least 1MiB")

@@ -220,3 +220,109 @@ export interface AuthConfig {
   cli_client_id: string;
   web_client_id: string;
 }
+
+// ── On-demand agent tasks (POST /servers/:id/tasks, /kubernetes/tasks) ──
+
+export interface AgentActions {
+  enabled: boolean;
+  allowed: string[];
+  available: string[];
+  mode: string;
+}
+
+export interface Connection {
+  protocol: string;
+  direction: "inbound" | "outbound" | "listen";
+  state: string;
+  local_addr: string;
+  local_port: number;
+  remote_addr: string;
+  remote_port: number;
+  remote_host?: string;
+  remote_scope: "public" | "private" | "loopback" | "link-local" | "none" | "unknown";
+  pid?: number;
+  process?: string;
+}
+
+export interface ConnectionsReport {
+  connections: Connection[];
+  truncated: boolean;
+  total: number;
+  collected_at: string;
+  note?: string;
+}
+
+export interface FirewallRule {
+  number: number;
+  action: "allow" | "deny" | "reject" | "limit";
+  direction: "in" | "out";
+  protocol: "tcp" | "udp" | "any";
+  port: string;
+  to: string;
+  from: string;
+  from_port?: string;
+  interface?: string;
+  ipv6: boolean;
+  comment?: string;
+}
+
+export interface FirewallStatus {
+  backend: string;
+  installed: boolean;
+  active: boolean;
+  defaults: Record<string, string>;
+  logging?: string;
+  ipv6: boolean;
+  rules: FirewallRule[];
+  writable: boolean;
+  note?: string;
+}
+
+export interface FirewallRuleParams {
+  op: "add" | "delete";
+  action: string;
+  direction: string;
+  protocol: string;
+  port: string;
+  from: string;
+  to: string;
+  comment?: string;
+  force?: boolean;
+}
+
+export interface DockerInspectResult {
+  inspect: Record<string, unknown>;
+  redacted: number;
+}
+
+export interface K8sObjectSummary {
+  kind: string;
+  namespace?: string;
+  name: string;
+  created?: string;
+  status?: string;
+  keys?: number;
+  node?: string;
+}
+
+export interface K8sObject {
+  kind: string;
+  namespace?: string;
+  name: string;
+  yaml: string;
+  redacted?: number;
+  dry_run?: boolean;
+  message?: string;
+}
+
+export interface K8sApplyResult {
+  objects: K8sObject[];
+  dry_run: boolean;
+}
+
+export interface ClusterCollector {
+  agent_id: string;
+  hostname: string;
+  status: string;
+  version: string;
+}

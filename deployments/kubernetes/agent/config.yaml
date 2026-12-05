@@ -49,3 +49,8 @@ data:
         cluster_name: production
         events: true
         reconcile_interval: 60s
+    # Remote Kubernetes actions (evict / apply / rollout restart) from the
+    # dashboard. Off by default; also requires rbac-actions.yaml.
+    actions:
+      enabled: false
+      allow: []          # [kubernetes] to enable

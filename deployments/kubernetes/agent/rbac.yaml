@@ -52,14 +52,23 @@ subjects:
     name: observepilot-node-agent
     namespace: observepilot
 ---
-# Cluster collector: read-only watch of cluster objects and events.
+# Cluster collector: read-only watch of cluster objects and events, and
+# read-only YAML / ConfigMap browsing from the dashboard. Secrets are never
+# readable. Write actions (evict / apply / restart) need the separate, opt-in
+# rbac-actions.yaml.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: observepilot-cluster-collector
 rules:
   - apiGroups: [""]
-    resources: ["namespaces", "nodes", "pods", "events", "services"]
+    resources: ["namespaces", "nodes", "pods", "events", "services", "configmaps", "persistentvolumeclaims", "serviceaccounts"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]

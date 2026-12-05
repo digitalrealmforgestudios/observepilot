@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -65,8 +66,16 @@ func (g *GRPCStream) Run(ctx context.Context, creds appcontrol.Credentials, stat
 	if err != nil {
 		return err
 	}
+	// gRPC streams do not allow concurrent Send calls: status, acks and task
+	// results are sent from different goroutines.
+	var sendMu sync.Mutex
+	send := func(m *controlrpc.AgentMessage) error {
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		return stream.Send(m)
+	}
 	st := status()
-	if err := stream.Send(&controlrpc.AgentMessage{Type: controlrpc.AgentHello, AgentID: creds.AgentID, AgentVersion: g.version, ConfigVersion: st.ConfigVersion}); err != nil {
+	if err := send(&controlrpc.AgentMessage{Type: controlrpc.AgentHello, AgentID: creds.AgentID, AgentVersion: g.version, ConfigVersion: st.ConfigVersion}); err != nil {
 		return err
 	}
 	g.log.Info("control stream connected", zap.String("address", creds.ControlGRPCAddress))
@@ -82,7 +91,7 @@ func (g *GRPCStream) Run(ctx context.Context, creds appcontrol.Credentials, stat
 				return
 			case <-t.C:
 				raw, _ := json.Marshal(status())
-				if err := stream.Send(&controlrpc.AgentMessage{Type: controlrpc.AgentStatus, AgentID: creds.AgentID, Status: raw}); err != nil {
+				if err := send(&controlrpc.AgentMessage{Type: controlrpc.AgentStatus, AgentID: creds.AgentID, Status: raw}); err != nil {
 					errCh <- err
 					return
 				}
@@ -107,12 +116,22 @@ func (g *GRPCStream) Run(ctx context.Context, creds appcontrol.Credentials, stat
 			h.OnRotateCredential()
 		case controlrpc.ControlUpgradeAvailable:
 			h.OnUpgradeAvailable(msg.Version)
+		case controlrpc.ControlTask:
+			if msg.Task != nil && msg.ID != "" {
+				go func(id string, task contract.AgentTask) {
+					res := h.OnTask(task)
+					if err := send(&controlrpc.AgentMessage{Type: controlrpc.AgentTaskResult, AgentID: creds.AgentID, AckID: id, Result: &res}); err != nil {
+						g.log.Warn("task result not delivered", zap.String("task", task.Kind), zap.Error(err))
+					}
+				}(msg.ID, *msg.Task)
+			}
+			continue // the result doubles as acknowledgement
 		case controlrpc.ControlPing:
 		default:
 			g.log.Debug("unknown control message", zap.String("type", msg.Type))
 		}
 		if msg.ID != "" {
-			_ = stream.Send(&controlrpc.AgentMessage{Type: controlrpc.AgentAck, AgentID: creds.AgentID, AckID: msg.ID})
+			_ = send(&controlrpc.AgentMessage{Type: controlrpc.AgentAck, AgentID: creds.AgentID, AckID: msg.ID})
 		}
 	}
 }

@@ -95,11 +95,13 @@ type LogQuery struct {
 	Service   string
 	Severity  string
 	Search    string
-	Raw       string // optional raw LogQL log query (stream selector first)
-	Start     time.Time
-	End       time.Time
-	Limit     int
-	Forward   bool
+	// SearchMode: contains (default, case-sensitive), icontains, not_contains, regex.
+	SearchMode string
+	Raw        string // optional raw LogQL log query (stream selector first)
+	Start      time.Time
+	End        time.Time
+	Limit      int
+	Forward    bool
 }
 
 var labelValueRe = regexp.MustCompile(`^[^"\\]*$`)
@@ -158,7 +160,21 @@ func BuildLogQL(q LogQuery, scope port.Scope) (string, error) {
 		query += fmt.Sprintf(` | detected_level=~"(?i)%s"`, q.Severity)
 	}
 	if q.Search != "" {
-		query += " |= " + quoteLogQL(q.Search)
+		switch q.SearchMode {
+		case "", "contains":
+			query += " |= " + quoteLogQL(q.Search)
+		case "not_contains":
+			query += " != " + quoteLogQL(q.Search)
+		case "icontains":
+			query += " |~ " + quoteLogQL("(?i)"+regexp.QuoteMeta(q.Search))
+		case "regex":
+			if _, err := regexp.Compile(q.Search); err != nil {
+				return "", fmt.Errorf("%w: invalid regular expression: %v", domain.ErrInvalid, err)
+			}
+			query += " |~ " + quoteLogQL(q.Search)
+		default:
+			return "", fmt.Errorf("%w: search_mode must be contains, icontains, not_contains or regex", domain.ErrInvalid)
+		}
 	}
 	return query, nil
 }

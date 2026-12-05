@@ -48,6 +48,9 @@ const (
 	PermManageProject Permission = "projects:manage"
 	PermManageMembers Permission = "members:manage"
 	PermAudit         Permission = "audit:read"
+	// PermOperate allows remote write actions on servers and clusters
+	// (firewall rules, pod eviction, Kubernetes apply). Always audited.
+	PermOperate Permission = "infra:operate"
 )
 
 var rank = map[Role]int{RoleViewer: 1, RoleMember: 2, RoleAdmin: 3, RoleOwner: 4}
@@ -59,6 +62,7 @@ var required = map[Permission]Role{
 	PermManageProject: RoleAdmin,
 	PermAudit:         RoleAdmin,
 	PermManageMembers: RoleOwner,
+	PermOperate:       RoleAdmin,
 }
 
 // Valid reports whether r is a known role.

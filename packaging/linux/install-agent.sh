@@ -10,7 +10,8 @@
 #   OBSERVEPILOT_VERSION           agent version (default: latest)
 #   OBSERVEPILOT_RELEASE_URL       base URL of release artifacts
 #                                  (default: https://github.com/digitalrealmforgestudios/observepilot/releases)
-#   OBSERVEPILOT_PROFILES          capability profiles: docker,logs,full-host (default: auto-detect docker)
+#   OBSERVEPILOT_PROFILES          capability profiles: docker,logs,full-host,firewall,firewall-admin
+#                                  (default: auto-detect docker; see docs/agent/capability-profiles.md)
 #   OBSERVEPILOT_SKIP_SIGNATURE    set to 1 to skip cosign verification when cosign is unavailable
 set -eu
 
@@ -163,6 +164,10 @@ for p in $(echo "$PROFILES" | tr ',' ' '); do
     docker) printf '[Service]\nSupplementaryGroups=docker\n' > "$DROPIN/docker.conf" ;;
     logs) printf '[Service]\nSupplementaryGroups=systemd-journal adm\nReadOnlyPaths=/var/log\n' > "$DROPIN/logs.conf" ;;
     full-host) printf '[Service]\nAmbientCapabilities=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH\nCapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH\n' > "$DROPIN/full-host.conf" ;;
+    firewall) printf '[Service]\nAmbientCapabilities=CAP_DAC_READ_SEARCH\nCapabilityBoundingSet=CAP_DAC_READ_SEARCH\n' > "$DROPIN/firewall.conf" ;;
+    firewall-admin)
+      # Runs the agent as root (ufw requires it). Also needs actions.enabled in agent.yaml.
+      printf '[Service]\nUser=root\nGroup=root\nAmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_READ_SEARCH\nCapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_CHOWN CAP_SYS_MODULE\nProtectKernelModules=false\nReadWritePaths=/etc/ufw /run\nReadWritePaths=-/lib/ufw -/usr/lib/ufw -/etc/default/ufw\n' > "$DROPIN/firewall-admin.conf" ;;
     *) die "unknown profile $p" ;;
   esac
   log "Enabled capability profile: $p (see docs/agent/capability-profiles.md for security implications)"

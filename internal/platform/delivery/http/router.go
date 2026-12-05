@@ -93,6 +93,7 @@ func NewControlPlane(h *handler.Handler, log *zap.Logger, o Options) *echo.Echo 
 	u.DELETE("/servers/:id", h.DeleteServer)
 	u.GET("/servers/:id/resources", h.ServerResources)
 	u.GET("/servers/:id/metrics", h.ServerMetrics)
+	u.POST("/servers/:id/tasks", h.ServerTask)
 	u.GET("/resources", h.ListResources)
 	u.GET("/resources/:id", h.GetResource)
 
@@ -105,6 +106,8 @@ func NewControlPlane(h *handler.Handler, log *zap.Logger, o Options) *echo.Echo 
 	u.GET("/docker/compose", h.ResourcesByType(contract.ResourceComposeProject))
 
 	u.GET("/kubernetes/clusters", h.ResourcesByType(contract.ResourceK8sCluster))
+	u.GET("/kubernetes/collectors", h.KubernetesCollectors)
+	u.POST("/kubernetes/tasks", h.KubernetesTask)
 	u.GET("/kubernetes/nodes", h.ResourcesByType(contract.ResourceK8sNode))
 	u.GET("/kubernetes/namespaces", h.ResourcesByType(contract.ResourceK8sNamespace))
 	u.GET("/kubernetes/pods", h.ResourcesByType(contract.ResourceK8sPod))

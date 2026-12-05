@@ -31,6 +31,7 @@ type Handler struct {
 	Auth      *auth.Service
 	Orgs      *orgapp.Service
 	Agents    *agentapp.Service
+	Tasks     *agentapp.TaskService
 	Servers   *serverapp.Service
 	Inventory *inventory.Service
 	Telemetry *telemetry.Service

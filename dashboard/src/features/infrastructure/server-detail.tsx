@@ -5,6 +5,11 @@ import { useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   ArrowLeft,
+  ArrowLeftRight,
+  Braces,
+  FileCode2,
+  KeyRound,
+  Shield,
   Bell,
   Bot,
   Box,
@@ -27,17 +32,22 @@ import { DataTable } from "@/components/tables/data-table";
 import { columns } from "@/components/infrastructure/resource-columns";
 import { StatusBadge } from "@/components/infrastructure/status";
 import { OsIcon } from "@/components/infrastructure/os-icon";
-import { LogViewer } from "@/components/infrastructure/log-viewer";
 import { MetricPanel, MetricStat, Panel, StatPanel } from "@/components/panels/panel";
 import { BarGauge, Donut } from "@/components/charts/viz";
 import { SEMANTIC } from "@/components/charts/echarts";
 import { Badge, DefinitionList, EmptyState, ErrorBox, Skeleton, Tabs } from "@/components/ui";
 import { AgentPanel } from "@/features/agents/agent-panel";
 import { FilesystemPanel, HostDashboard, TopList } from "./host-dashboard";
+import { ServerLogs } from "./server-logs";
+import { NetworkConnections } from "./network-connections";
+import { FirewallPanel, firewallVerdict } from "./firewall-panel";
+import { ContainerDrawer } from "@/components/docker/container-drawer";
+import { K8sExplorer } from "@/features/kubernetes/k8s-explorer";
+import { useServerTask } from "@/lib/api/tasks";
 import { hostQueries, lastValue } from "@/lib/metrics";
 import { useTimeRange } from "@/lib/ui-state";
 import { formatBytes, formatDuration, labelsToString, timeAgo, titleCase } from "@/lib/utils";
-import type { Alert, Page, Resource, Server } from "@/types/api";
+import type { Alert, FirewallStatus, Page, Resource, Server } from "@/types/api";
 
 export { AgentPanel };
 
@@ -88,23 +98,13 @@ export function ServerDetail({ id }: { id: string }) {
         {tab === "overview" && s && <HostDashboard hostId={s.host_id} hasContainers={count("container") > 0} hasServices={count("system_service") > 0} />}
         {tab === "processes" && s && <ProcessesTab hostId={s.host_id} rows={byType.process ?? []} />}
         {tab === "services" && <ServicesTab rows={byType.system_service ?? []} />}
-        {tab === "ports" && <PortsTab rows={byType.listening_port ?? []} />}
+        {tab === "ports" && s && <PortsSection server={s} rows={byType.listening_port ?? []} />}
         {tab === "disks" && s && <DisksTab hostId={s.host_id} rows={[...(byType.filesystem ?? []), ...(byType.disk ?? [])]} />}
-        {tab === "network" && s && <NetworkTab hostId={s.host_id} rows={byType.network_interface ?? []} />}
+        {tab === "network" && s && <NetworkSection server={s} rows={byType.network_interface ?? []} />}
         {tab === "apps" && <AppsTab rows={[...(byType.container_runtime ?? []), ...(byType.application_service ?? [])]} />}
-        {tab === "docker" && (
-          <div className="space-y-5">
-            <ResourceTab rows={byType.container} cols={columns.container} empty="Docker not detected on this server" search="Filter containers…" />
-            {!!byType.compose_project?.length && (
-              <div>
-                <h3 className="mb-2 text-sm font-semibold">Compose projects</h3>
-                <ResourceTab rows={byType.compose_project} cols={columns.compose} />
-              </div>
-            )}
-          </div>
-        )}
-        {tab === "kubernetes" && <ResourceTab rows={[...(byType.k8s_node ?? []), ...(byType.k8s_pod ?? [])]} cols={columns.k8sPod} empty="This server is not a Kubernetes node" />}
-        {tab === "logs" && s && <LogViewer filter={{ server: s.hostname }} height={560} />}
+        {tab === "docker" && s && <DockerSection server={s} byType={byType} />}
+        {tab === "kubernetes" && s && <KubernetesSection server={s} byType={byType} />}
+        {tab === "logs" && s && <ServerLogs server={s} resources={res.data?.items ?? []} />}
         {tab === "alerts" && s && <ServerAlerts hostname={s.hostname} />}
         {tab === "agent" && (s?.agent_id ? <AgentPanel agentId={s.agent_id} serverId={id} /> : <EmptyState title="No agent linked to this server" />)}
       </div>
@@ -219,7 +219,25 @@ function ProcessesTab({ hostId, rows }: { hostId: string; rows: Resource[] }) {
   );
 }
 
-function PortsTab({ rows }: { rows: Resource[] }) {
+function PortsSection({ server, rows }: { server: Server; rows: Resource[] }) {
+  const [sub, setSub] = useState<"active" | "firewall">("active");
+  const fw = useServerTask<FirewallStatus>(server.id, "firewall.status");
+  return (
+    <div className="space-y-3">
+      <Tabs
+        value={sub}
+        onChange={setSub}
+        tabs={[
+          { id: "active", label: "Active ports", count: rows.length, icon: Plug },
+          { id: "firewall", label: "Firewall (UFW)", count: fw.data?.rules.length, icon: Shield },
+        ]}
+      />
+      {sub === "active" ? <PortsTab rows={rows} firewall={fw.data} /> : <FirewallPanel serverId={server.id} hostname={server.hostname} />}
+    </div>
+  );
+}
+
+function PortsTab({ rows, firewall }: { rows: Resource[]; firewall?: FirewallStatus }) {
   const exposure = countBy(rows, (r) => {
     const v = r.attributes?.["network.local.address"] ?? "";
     if (v === "0.0.0.0" || v === "::" || v === "*") return "all interfaces";
@@ -249,7 +267,7 @@ function PortsTab({ rows }: { rows: Resource[] }) {
           <BarGauge items={Object.entries(procs).map(([name, value]) => ({ name, value })).sort((x, y) => y.value - x.value).slice(0, 6)} unit="count" color="#5794F2" />
         </Panel>
       </div>
-      <ResourceTab rows={rows} cols={columns.port} search="Filter by port, address, process…" />
+      <ResourceTab rows={rows} cols={[...columns.port.slice(0, 3), firewallColumn(firewall), ...columns.port.slice(3)]} search="Filter by port, address, process…" />
     </div>
   );
 }
@@ -276,6 +294,95 @@ function DisksTab({ hostId, rows }: { hostId: string; rows: Resource[] }) {
       <ResourceTab rows={rows} cols={columns.disk} empty="No disks reported" search="Filter by mountpoint, device, type…" />
     </div>
   );
+}
+
+function NetworkSection({ server, rows }: { server: Server; rows: Resource[] }) {
+  const [sub, setSub] = useState<"connections" | "interfaces">("connections");
+  return (
+    <div className="space-y-3">
+      <Tabs
+        value={sub}
+        onChange={setSub}
+        tabs={[
+          { id: "connections", label: "Connections (inbound / outbound)", icon: ArrowLeftRight },
+          { id: "interfaces", label: "Interfaces & traffic", count: rows.length, icon: Network },
+        ]}
+      />
+      {sub === "connections" ? <NetworkConnections serverId={server.id} /> : <NetworkTab hostId={server.host_id} rows={rows} />}
+    </div>
+  );
+}
+
+function DockerSection({ server, byType }: { server: Server; byType: Record<string, Resource[]> }) {
+  const [open, setOpen] = useState<Resource>();
+  const containers = (byType.container ?? []).filter((c) => c.state !== "removed");
+  if (!containers.length) return <EmptyState title="Docker not detected on this server" icon={Box} />;
+  return (
+    <div className="space-y-5">
+      <DataTable
+        data={containers}
+        columns={[
+          ...columns.container,
+          {
+            header: "",
+            id: "inspect",
+            enableSorting: false,
+            cell: () => (
+              <span className="inline-flex items-center gap-1 text-xs text-primary">
+                <Braces className="h-3.5 w-3.5" /> Inspect
+              </span>
+            ),
+          },
+        ]}
+        onRowClick={setOpen}
+        searchPlaceholder="Filter containers… (click a row for stats, inspect and logs)"
+        pageSize={50}
+      />
+      {!!byType.compose_project?.length && (
+        <div>
+          <h3 className="mb-2 text-sm font-semibold">Compose projects</h3>
+          <ResourceTab rows={byType.compose_project} cols={columns.compose} />
+        </div>
+      )}
+      {open && <ContainerDrawer container={open} serverId={server.id} onClose={() => setOpen(undefined)} />}
+    </div>
+  );
+}
+
+function KubernetesSection({ server, byType }: { server: Server; byType: Record<string, Resource[]> }) {
+  const [sub, setSub] = useState<"inventory" | "explorer" | "configmaps">("inventory");
+  const inventory = [...(byType.k8s_node ?? []), ...(byType.k8s_pod ?? [])];
+  return (
+    <div className="space-y-3">
+      <Tabs
+        value={sub}
+        onChange={setSub}
+        tabs={[
+          { id: "inventory", label: "Pods on this node", count: inventory.length, icon: Boxes },
+          { id: "explorer", label: "Workloads & YAML", icon: FileCode2 },
+          { id: "configmaps", label: "ConfigMaps", icon: KeyRound },
+        ]}
+      />
+      {sub === "inventory" && <ResourceTab rows={inventory} cols={columns.k8sPod} empty="This server is not a Kubernetes node" />}
+      {sub === "explorer" && <K8sExplorer nodeName={server.hostname} initialKind="deployment" />}
+      {sub === "configmaps" && <K8sExplorer key="cm" initialKind="configmap" />}
+    </div>
+  );
+}
+
+function firewallColumn(fw?: FirewallStatus): ColumnDef<Resource, unknown> {
+  return {
+    header: "Firewall",
+    id: "firewall",
+    accessorFn: (r) => firewallVerdict(Number(r.attributes?.["network.local.port"] ?? 0), r.attributes?.["network.transport"] ?? "tcp", fw).label,
+    cell: (c) => {
+      const r = c.row.original;
+      const local = /^(127\.|::1$|localhost)/.test(r.attributes?.["network.local.address"] ?? "");
+      if (local) return <span className="text-xs text-muted-foreground">n/a (loopback)</span>;
+      const v = firewallVerdict(Number(r.attributes?.["network.local.port"] ?? 0), r.attributes?.["network.transport"] ?? "tcp", fw);
+      return <Badge tone={v.tone}>{v.label}</Badge>;
+    },
+  };
 }
 
 function NetworkTab({ hostId, rows }: { hostId: string; rows: Resource[] }) {

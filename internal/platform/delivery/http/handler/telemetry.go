@@ -92,7 +92,7 @@ func (h *Handler) logQuery(c echo.Context) (telemetry.LogQuery, error) {
 	return telemetry.LogQuery{
 		Server: c.QueryParam("server"), Source: c.QueryParam("source"), Container: c.QueryParam("container"),
 		Namespace: c.QueryParam("namespace"), Pod: c.QueryParam("pod"), Service: c.QueryParam("service"),
-		Severity: c.QueryParam("severity"), Search: c.QueryParam("search"), Raw: c.QueryParam("query"),
+		Severity: c.QueryParam("severity"), Search: c.QueryParam("search"), SearchMode: c.QueryParam("search_mode"), Raw: c.QueryParam("query"),
 		Start: start, End: end, Limit: request.Int(c, "limit", 500), Forward: c.QueryParam("direction") == "forward",
 	}, nil
 }

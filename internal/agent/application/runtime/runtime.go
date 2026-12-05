@@ -27,6 +27,11 @@ type Upgrader interface {
 	Check(ctx context.Context, desiredVersion string) error
 }
 
+// TaskRunner executes on-demand tasks from the platform.
+type TaskRunner interface {
+	Run(ctx context.Context, t contract.AgentTask) contract.AgentTaskResult
+}
+
 // SelfStats returns agent process statistics.
 type SelfStats func() (cpuPercent float64, rssBytes uint64)
 
@@ -45,6 +50,7 @@ type Components struct {
 	Client         control.PlatformClient
 	RemoteConfig   *control.RemoteConfigService
 	Stream         control.ControlStream
+	Tasks          TaskRunner
 	Capabilities   []collector.CapabilityReporter
 	SelfStats      SelfStats
 	Upgrader       Upgrader
@@ -292,6 +298,13 @@ func (h streamHandler) OnUpgradeAvailable(v string) {
 	if h.r.c.Upgrader != nil {
 		go func() { _ = h.r.c.Upgrader.Check(h.ctx, v) }()
 	}
+}
+
+func (h streamHandler) OnTask(t contract.AgentTask) contract.AgentTaskResult {
+	if h.r.c.Tasks == nil {
+		return contract.AgentTaskResult{Code: contract.TaskCodeUnsupported, Error: "on-demand tasks are not available on this agent"}
+	}
+	return h.r.c.Tasks.Run(h.ctx, t)
 }
 
 // Collectors returns all collector / discovery statuses.

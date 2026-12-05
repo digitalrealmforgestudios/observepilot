@@ -1,6 +1,6 @@
 // Package grpc serves the agent control stream (AGENTS.md §11.1). Agents
 // connect outbound; the platform pushes configuration changes, credential
-// rotation requests and upgrade notifications down the stream.
+// rotation requests, upgrade notifications and on-demand tasks down the stream.
 package grpc
 
 import (
@@ -28,6 +28,7 @@ import (
 type ControlServer struct {
 	log    *zap.Logger
 	agents *agentapp.Service
+	tasks  *agentapp.TaskService
 	bus    port.Bus
 
 	mu    sync.RWMutex
@@ -40,9 +41,9 @@ type conn struct {
 	out       chan *controlrpc.ControlMessage
 }
 
-// NewControlServer creates the server.
-func NewControlServer(log *zap.Logger, agents *agentapp.Service, bus port.Bus) *ControlServer {
-	return &ControlServer{log: log, agents: agents, bus: bus, conns: map[string]*conn{}}
+// NewControlServer creates the server. tasks may be nil (no on-demand tasks).
+func NewControlServer(log *zap.Logger, agents *agentapp.Service, tasks *agentapp.TaskService, bus port.Bus) *ControlServer {
+	return &ControlServer{log: log, agents: agents, tasks: tasks, bus: bus, conns: map[string]*conn{}}
 }
 
 // NewGRPCServer builds a gRPC server with keepalive limits and the control service.
@@ -77,6 +78,27 @@ func (s *ControlServer) Run(ctx context.Context) error {
 }
 
 func (s *ControlServer) dispatch(ctx context.Context, cmd port.AgentCommand) {
+	switch cmd.Type {
+	case agentapp.CommandTaskResult:
+		if s.tasks != nil && cmd.Result != nil {
+			s.tasks.Deliver(cmd.AgentID, cmd.TaskID, *cmd.Result)
+		}
+		return
+	case agentapp.CommandTask:
+		// Only the replica holding the agent's stream forwards the task.
+		s.mu.RLock()
+		c := s.conns[cmd.AgentID]
+		s.mu.RUnlock()
+		if c == nil || cmd.Task == nil {
+			return
+		}
+		select {
+		case c.out <- &controlrpc.ControlMessage{Type: controlrpc.ControlTask, ID: cmd.TaskID, Task: cmd.Task, ServerTimeUnix: time.Now().Unix()}:
+		default:
+			s.log.Warn("control stream buffer full; task dropped", zap.String("agent_id", cmd.AgentID), zap.String("task", cmd.Task.Kind))
+		}
+		return
+	}
 	s.mu.RLock()
 	targets := make([]*conn, 0)
 	for _, c := range s.conns {
@@ -143,6 +165,11 @@ func (s *ControlServer) Connect(stream controlrpc.ServerStream) error {
 					case c.out <- &controlrpc.ControlMessage{Type: controlrpc.ControlConfigChanged, ConfigVersion: v}:
 					default:
 					}
+				}
+			case controlrpc.AgentTaskResult:
+				if msg.Result != nil && msg.AckID != "" {
+					// Fan the result out: the waiting request may live on another replica.
+					_ = s.bus.Publish(ctx, port.AgentCommand{AgentID: a.ID, ProjectID: a.ProjectID, Type: agentapp.CommandTaskResult, TaskID: msg.AckID, Result: msg.Result})
 				}
 			case controlrpc.AgentStatus:
 				var hb contract.HeartbeatRequest
