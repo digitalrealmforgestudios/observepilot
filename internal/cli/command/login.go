@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/digitalrealmforgestudios/observepilot/internal/cli/infrastructure/config"
 	"github.com/digitalrealmforgestudios/observepilot/internal/shared/contract"
 )
 
@@ -19,6 +20,14 @@ func loginCmd(a *App) *cobra.Command {
 			where, err := a.Session.Login(ctx(cmd), a.Client, token, !noBrowser, func(f string, v ...any) { fmt.Fprintf(os.Stderr, f, v...) })
 			if err != nil {
 				return err
+			}
+			// Credentials are stored per API URL: remember the URL used to log
+			// in so later commands (without --api-url) find them.
+			if a.flagAPI != "" {
+				a.viper.Set("api_url", a.cfg.APIURL)
+				if err := config.Save(a.viper); err != nil {
+					return fmt.Errorf("logged in, but saving the API URL failed (run `observe context set --api-url %s`): %w", a.cfg.APIURL, err)
+				}
 			}
 			a.Printer.Message("Logged in to %s (credentials stored in %s)", a.cfg.APIURL, where)
 			return nil

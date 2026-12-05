@@ -56,8 +56,23 @@ func NewRoot() *cobra.Command {
 		loginCmd(app), logoutCmd(app), whoamiCmd(app), contextCmd(app),
 		serverCmd(app), agentCmd(app), dockerCmd(app), kubernetesCmd(app),
 		metricsCmd(app), logsCmd(app), alertsCmd(app), diagnoseCmd(app),
+		versionCmd(),
 	)
 	return root
+}
+
+// versionCmd prints build information (same as --version), without loading
+// the CLI configuration.
+func versionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:               "version",
+		Short:             "Print version information",
+		Args:              cobra.NoArgs,
+		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+		Run: func(cmd *cobra.Command, _ []string) {
+			cmd.Println("observe " + buildinfo.Get().String())
+		},
+	}
 }
 
 func (a *App) init() error {
