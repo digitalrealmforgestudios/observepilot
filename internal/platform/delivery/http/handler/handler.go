@@ -14,6 +14,7 @@ import (
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/port"
 	serverapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/server"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/telemetry"
+	terminalapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/terminal"
 )
 
 // AuthInfo is published to CLI and dashboard for OIDC login discovery.
@@ -38,8 +39,11 @@ type Handler struct {
 	Alerts    *alertapp.Service
 	Audit     *audit.Service
 	Ingest    *ingest.Service
-	AuthInfo  AuthInfo
-	Version   string
-	Checks    map[string]func() error // readiness checks
-	Now       port.Clock
+	Terminal  *terminalapp.Service
+	// TerminalOpts configure the terminal WebSocket.
+	TerminalOpts TerminalOptions
+	AuthInfo     AuthInfo
+	Version      string
+	Checks       map[string]func() error // readiness checks
+	Now          port.Clock
 }

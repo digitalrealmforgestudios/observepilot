@@ -19,6 +19,7 @@ coverage.out
 !.env.example
 credentials.json
 enrollment-token
+/data/
 
 # OS / editors
 .DS_Store

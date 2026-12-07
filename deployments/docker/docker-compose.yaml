@@ -118,6 +118,11 @@ services:
       OBSERVEPILOT_API_TELEMETRY_VICTORIAMETRICS_URL: http://victoriametrics:8428
       OBSERVEPILOT_API_TELEMETRY_LOKI_URL: http://loki:3100
       OBSERVEPILOT_API_TELEMETRY_TEMPO_URL: http://tempo:3200
+      # Web terminal (SSH from the dashboard). Disabled while empty; generate
+      # with: openssl rand -base64 32. Keep it: it decrypts the stored SSH logins.
+      OBSERVEPILOT_API_TERMINAL_ENCRYPTION_KEY: ${OP_TERMINAL_ENCRYPTION_KEY:-}
+      OBSERVEPILOT_API_TERMINAL_RECORDINGS_DIR: /var/lib/observepilot/terminal-recordings
+    volumes: [terminal-recordings:/var/lib/observepilot/terminal-recordings]
     ports:
       - "${OP_API_PORT:-8080}:8080"     # control plane (CLI, dashboard, agent management)
       - "${OP_INGEST_PORT:-4319}:4319"  # data plane (OTLP from agents)
@@ -156,3 +161,4 @@ volumes:
   tempo: {}
   minio: {}
   grafana: {}
+  terminal-recordings: {}

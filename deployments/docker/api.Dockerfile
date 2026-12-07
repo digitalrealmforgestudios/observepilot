@@ -15,11 +15,14 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
       -X github.com/digitalrealmforgestudios/observepilot/internal/shared/buildinfo.Commit=${COMMIT} \
       -X github.com/digitalrealmforgestudios/observepilot/internal/shared/buildinfo.Date=${DATE}" \
       -o /out/observepilot-api ./cmd/api
+# Writable state directory (web terminal recordings) owned by the runtime user.
+RUN mkdir -p /out/state/terminal-recordings
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/observepilot-api /usr/local/bin/observepilot-api
 COPY configs/platform/platform.yaml /etc/observepilot/platform.yaml
 COPY packaging/linux/install-agent.sh /usr/share/observepilot/install-agent.sh
+COPY --from=build --chown=nonroot:nonroot /out/state /var/lib/observepilot
 USER nonroot:nonroot
 EXPOSE 8080 4319 9090
 ENTRYPOINT ["/usr/local/bin/observepilot-api", "--config", "/etc/observepilot/platform.yaml"]

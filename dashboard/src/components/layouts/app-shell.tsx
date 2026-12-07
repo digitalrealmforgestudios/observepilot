@@ -23,6 +23,7 @@ import {
   ScrollText,
   Server,
   ShipWheel,
+  SquareTerminal,
   Sun,
   X,
 } from "lucide-react";
@@ -59,7 +60,10 @@ const NAV = [
   },
 ];
 
-const ALL_ITEMS = NAV.flatMap((s) => s.items);
+/** Pinned at the bottom of the sidebar. */
+const TERMINAL_ITEM = { href: "/terminal", label: "Terminal", icon: SquareTerminal };
+
+const ALL_ITEMS = [...NAV.flatMap((s) => s.items), TERMINAL_ITEM];
 const COLLAPSE_KEY = "observepilot.sidebar";
 
 export function Logo({ className }: { className?: string }) {
@@ -190,6 +194,7 @@ function SidebarContent({ collapsed, path, onToggle, onClose }: { collapsed: boo
         ))}
       </nav>
       <div className="space-y-1 border-t border-white/5 p-2">
+        <SidebarLink item={TERMINAL_ITEM} active={path === TERMINAL_ITEM.href || path.startsWith(`${TERMINAL_ITEM.href}/`)} collapsed={collapsed} />
         {onToggle && (
           <button
             onClick={onToggle}
@@ -216,6 +221,25 @@ function SidebarContent({ collapsed, path, onToggle, onClose }: { collapsed: boo
         </div>
       </div>
     </>
+  );
+}
+
+function SidebarLink({ item, active, collapsed }: { item: { href: string; label: string; icon: React.ComponentType<{ className?: string }> }; active: boolean; collapsed: boolean }) {
+  const Icon = item.icon;
+  return (
+    <Link
+      href={item.href}
+      title={collapsed ? item.label : undefined}
+      className={cn(
+        "group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] transition-colors",
+        collapsed && "justify-center px-0",
+        active ? "bg-white/[0.08] font-medium text-white" : "text-sidebar-foreground/65 hover:bg-white/[0.05] hover:text-sidebar-foreground",
+      )}
+    >
+      {active && <span className="absolute inset-y-1.5 left-0 w-[3px] rounded-r-full bg-gradient-to-b from-[#5794F2] to-[#B877D9]" />}
+      <Icon className={cn("h-[18px] w-[18px] shrink-0", active ? "text-[#8AB8FF]" : "")} />
+      {!collapsed && <span className="flex-1 truncate">{item.label}</span>}
+    </Link>
   );
 }
 

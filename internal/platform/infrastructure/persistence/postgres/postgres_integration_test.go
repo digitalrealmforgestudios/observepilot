@@ -22,6 +22,7 @@ import (
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/project"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/resource"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/server"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/terminal"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/persistence/postgres"
 	"github.com/digitalrealmforgestudios/observepilot/internal/shared/contract"
 )
@@ -141,5 +142,79 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPostgresTerminalRepository(t *testing.T) {
+	dsn := os.Getenv("OBSERVEPILOT_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("OBSERVEPILOT_TEST_POSTGRES_DSN not set")
+	}
+	ctx := context.Background()
+	store, err := postgres.Open(ctx, postgres.Options{DSN: dsn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	org := organization.Organization{ID: application.NewID("org"), Slug: application.NewID("t")[2:14], Name: "Term", CreatedAt: now}
+	if err := store.Orgs.Create(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	proj := project.Project{ID: application.NewID("prj"), OrganizationID: org.ID, Slug: "p", Name: "P", CreatedAt: now}
+	if err := store.Projects.Create(ctx, proj); err != nil {
+		t.Fatal(err)
+	}
+	sv := server.Server{ID: application.NewID("srv"), OrganizationID: org.ID, ProjectID: proj.ID, Name: "s", Hostname: "s", HostID: application.NewID("h"), CreatedAt: now, UpdatedAt: now}
+	if err := store.Servers.Create(ctx, sv); err != nil {
+		t.Fatal(err)
+	}
+	c := terminal.Credential{ServerID: sv.ID, OrganizationID: org.ID, ProjectID: proj.ID, Host: "10.0.0.1", Port: 22, Username: "root", AuthType: "password", Secret: []byte{1, 2, 3}, CreatedAt: now, UpdatedAt: now}
+	if err := store.Terminal.PutCredential(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Terminal.PinHostKey(ctx, sv.ID, "SHA256:a"); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Terminal.PinHostKey(ctx, sv.ID, "SHA256:b") // already pinned: ignored
+	got, err := store.Terminal.GetCredential(ctx, sv.ID)
+	if err != nil || got.HostKey != "SHA256:a" || string(got.Secret) != "\x01\x02\x03" {
+		t.Fatalf("credential = %+v, %v", got, err)
+	}
+	s := terminal.Session{ID: application.NewID("term"), OrganizationID: org.ID, ProjectID: proj.ID, ServerID: sv.ID, UserID: "u", TicketHash: "h",
+		Status: terminal.StatusPending, Cols: 80, Rows: 24, CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
+	if err := store.Terminal.CreateSession(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Terminal.ActivateSession(ctx, s.ID, now, "1.2.3.4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Terminal.ActivateSession(ctx, s.ID, now, "1.2.3.4"); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("second activation: %v", err)
+	}
+	code := 0
+	end := now.Add(time.Second)
+	s.Status, s.ExitCode, s.EndedAt, s.StartedAt, s.Recording, s.ClientIP = terminal.StatusClosed, &code, &end, &now, s.ID+".cast", "1.2.3.4"
+	if err := store.Terminal.UpdateSession(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	list, err := store.Terminal.ListSessions(ctx, terminal.Filter{OrganizationID: org.ID, ServerID: sv.ID, Limit: 5})
+	if err != nil || len(list) != 1 || list[0].ExitCode == nil || list[0].ClientIP != "1.2.3.4" {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	keys, err := store.Terminal.PurgeSessionsBefore(ctx, end.Add(time.Second))
+	found := false
+	for _, k := range keys {
+		found = found || k == s.ID+".cast"
+	}
+	if err != nil || !found {
+		t.Fatalf("purge = %v, %v", keys, err)
+	}
+	// Deleting the server removes its credential.
+	if err := store.Servers.Delete(ctx, sv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Terminal.GetCredential(ctx, sv.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("credential after server delete: %v", err)
 	}
 }

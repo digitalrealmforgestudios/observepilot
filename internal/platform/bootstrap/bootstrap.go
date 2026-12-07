@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"go.uber.org/zap"
@@ -24,6 +25,7 @@ import (
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/port"
 	serverapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/server"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/telemetry"
+	terminalapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/terminal"
 	controlgrpc "github.com/digitalrealmforgestudios/observepilot/internal/platform/delivery/grpc"
 	httpdelivery "github.com/digitalrealmforgestudios/observepilot/internal/platform/delivery/http"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/delivery/http/handler"
@@ -38,6 +40,9 @@ import (
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/telemetry/loki"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/telemetry/otlpforward"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/telemetry/victoriametrics"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/terminal/recording"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/terminal/secretbox"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/terminal/sshclient"
 	"github.com/digitalrealmforgestudios/observepilot/internal/shared/buildinfo"
 	"github.com/digitalrealmforgestudios/observepilot/internal/shared/contract"
 )
@@ -53,6 +58,7 @@ type App struct {
 	alerts  *alertapp.Service
 	inv     *inventory.Service
 	locker  port.Locker
+	term    *terminalapp.Service
 	closers []func() error
 }
 
@@ -194,11 +200,17 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ap
 	}
 
 	taskSvc := agentapp.NewTaskService(store, bus, auditSvc, log.Named("tasks"), now)
+	termSvc, termOpts, err := buildTerminal(cfg, store, auditSvc, log.Named("terminal"), now)
+	if err != nil {
+		return nil, err
+	}
+	app.term = termSvc
 	app.handler = &handler.Handler{
 		Tasks: taskSvc,
 		Log:   log, Store: store, Auth: authSvc, Orgs: orgapp.NewService(store, auditSvc, now), Agents: agentSvc,
 		Servers: serverapp.NewService(store, auditSvc, now), Inventory: invSvc, Telemetry: telemetry.NewService(metrics, logs, now),
 		Alerts: alertSvc, Audit: auditSvc, Ingest: ingest.NewService(fwd, limiter, store, cfg.Ingest.MaxBytes),
+		Terminal: termSvc, TerminalOpts: termOpts,
 		AuthInfo: handler.AuthInfo{Mode: cfg.Auth.Mode, Issuer: cfg.Auth.Issuer, CLIClientID: cfg.Auth.CLIClient, WebClientID: cfg.Auth.WebClient},
 		Version:  buildinfo.Version, Checks: checks, Now: now,
 	}
@@ -317,9 +329,60 @@ func (a *App) jobs(ctx context.Context) {
 				if n, err := a.store.Audit.PurgeBefore(ctx, time.Now().AddDate(0, 0, -a.cfg.Retention.AuditDays)); err == nil && n > 0 {
 					a.log.Info("purged audit logs", zap.Int("count", n))
 				}
+				if days := a.cfg.Terminal.RetentionDays; days > 0 {
+					if n, err := a.term.Purge(ctx, time.Now().AddDate(0, 0, -days)); err == nil && n > 0 {
+						a.log.Info("purged terminal sessions", zap.Int("count", n))
+					}
+				}
 			}
 		}
 	}
+}
+
+// buildTerminal wires the web SSH terminal. Without terminal.encryption_key
+// the service is created disabled and its endpoints answer 503.
+func buildTerminal(cfg *configuration.Config, store port.Store, a *audit.Service, log *zap.Logger, now port.Clock) (*terminalapp.Service, handler.TerminalOptions, error) {
+	tc := cfg.Terminal
+	opts := handler.TerminalOptions{IdleTimeout: tc.IdleTimeout, MaxDuration: tc.MaxDuration, Record: tc.Record}
+	for _, o := range cfg.HTTP.CORSOrigins {
+		if u, err := url.Parse(o); err == nil && u.Host != "" {
+			opts.OriginPatterns = append(opts.OriginPatterns, u.Host)
+		}
+	}
+	var box port.SecretBox
+	if tc.EncryptionKey != "" {
+		key, err := secretbox.ParseKey(tc.EncryptionKey)
+		if err != nil {
+			return nil, opts, err
+		}
+		b, err := secretbox.New(key)
+		if err != nil {
+			return nil, opts, err
+		}
+		box = b
+	} else {
+		log.Info("web terminal disabled: terminal.encryption_key is not set")
+	}
+	var rec port.RecordingStore
+	if tc.Record && tc.RecordingsDir != "" {
+		rec = recording.FS{Dir: tc.RecordingsDir}
+	} else {
+		opts.Record = false
+	}
+	svc := terminalapp.NewService(store, box, sshclient.Dialer{}, rec, a, log, now, terminalapp.Options{
+		WebSocketBase: firstNonEmptyStr(tc.WebSocketURL, cfg.HTTP.PublicURL), TicketTTL: time.Minute, DialTimeout: tc.DialTimeout,
+		Record: opts.Record, MaxRecordingBytes: tc.MaxRecordingBytes,
+	})
+	return svc, opts, nil
+}
+
+func firstNonEmptyStr(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // ensure contract import is used for documentation of response types.
