@@ -127,7 +127,7 @@ func (h *Handler) TerminalWS(c echo.Context) error {
 	if err != nil {
 		return nil // Accept already answered (bad origin / not a WebSocket)
 	}
-	defer ws.CloseNow()
+	defer func() { _ = ws.CloseNow() }()
 	ws.SetReadLimit(1 << 20)
 
 	ctx, cancel := context.WithCancel(c.Request().Context())

@@ -238,7 +238,7 @@ func TestTerminalEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ws, tk := e.dial(t, ctx)
-	defer ws.CloseNow()
+	defer func() { _ = ws.CloseNow() }()
 	if m := readCtl(t, ctx, ws); m.Type != contract.TerminalMsgReady || m.Username != "root" || !m.Recorded {
 		t.Fatalf("first control = %+v", m)
 	}
@@ -314,7 +314,7 @@ func TestTerminalEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ws2.CloseNow()
+	defer func() { _ = ws2.CloseNow() }()
 	if m := readCtl(t, ctx, ws2); m.Type != contract.TerminalMsgError || !strings.Contains(m.Message, "already used") {
 		t.Fatalf("reused ticket: %+v", m)
 	}
@@ -353,7 +353,7 @@ func TestTerminalErrors(t *testing.T) {
 	if m := readCtl(t, ctx, ws); m.Type != contract.TerminalMsgError || !strings.Contains(m.Message, "authentication failed") {
 		t.Fatalf("wrong password: %+v", m)
 	}
-	ws.CloseNow()
+	_ = ws.CloseNow()
 }
 
 func TestTerminalHostKeyMismatch(t *testing.T) {
@@ -367,7 +367,7 @@ func TestTerminalHostKeyMismatch(t *testing.T) {
 	if m := readCtl(t, ctx, ws); m.Type != contract.TerminalMsgReady {
 		t.Fatalf("connect: %+v", m)
 	}
-	ws.CloseNow()
+	_ = ws.CloseNow()
 	pinned, _ := e.svc.GetCredential(e.owner, e.serverID)
 
 	// Point the credential at b (another host key) while a's key stays pinned.
@@ -385,7 +385,7 @@ func TestTerminalHostKeyMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws, _ = e.dial(t, ctx)
-	defer ws.CloseNow()
+	defer func() { _ = ws.CloseNow() }()
 	if m := readCtl(t, ctx, ws); m.Type != contract.TerminalMsgError || !strings.Contains(m.Message, "host key") {
 		t.Fatalf("mismatch: %+v", m)
 	}
@@ -465,7 +465,7 @@ func TestTerminalPrivateKeyLogin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	ws, _ := e.dial(t, ctx)
-	defer ws.CloseNow()
+	defer func() { _ = ws.CloseNow() }()
 	if m := readCtl(t, ctx, ws); m.Type != contract.TerminalMsgReady || m.Username != "deploy" || m.Address != d.addr {
 		t.Fatalf("key login: %+v", m)
 	}

@@ -37,7 +37,7 @@ func TestPostgresRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
 	org := organization.Organization{ID: application.NewID("org"), Slug: "it-" + application.NewID("s")[2:12], Name: "IT", CreatedAt: now}
@@ -155,7 +155,7 @@ func TestPostgresTerminalRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	org := organization.Organization{ID: application.NewID("org"), Slug: application.NewID("t")[2:14], Name: "Term", CreatedAt: now}
 	if err := store.Orgs.Create(ctx, org); err != nil {
