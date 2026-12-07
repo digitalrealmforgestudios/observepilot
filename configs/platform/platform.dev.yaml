@@ -26,3 +26,7 @@ telemetry:
   loki_url: "http://127.0.0.1:3100"
 alerting:
   evaluation_interval: 30s
+terminal:
+  # Development key only — production: openssl rand -base64 32
+  encryption_key: "ZGV2LW9ubHktdGVybWluYWwta2V5LWNoYW5nZS1tZSE="
+  recordings_dir: "./data/terminal-recordings"

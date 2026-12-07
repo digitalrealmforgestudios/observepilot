@@ -69,3 +69,23 @@ export async function openStream(path: string, query: Query, onData: (data: stri
   });
   return () => es.close();
 }
+
+/** Authenticated GET returning the raw body text (e.g. terminal recordings). */
+export async function apiText(path: string, query?: Query): Promise<string> {
+  const token = await tokenProvider();
+  const res = await fetch(`/api/v1${path}${buildQuery(query)}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    cache: "no-store",
+  });
+  if (res.status === 401) onUnauthorized();
+  if (!res.ok) {
+    let body: { error?: string; message?: string } = {};
+    try {
+      body = await res.json();
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, body.error ?? "error", body.message ?? res.statusText);
+  }
+  return res.text();
+}

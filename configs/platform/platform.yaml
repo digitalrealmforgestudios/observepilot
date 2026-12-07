@@ -59,3 +59,15 @@ alerting:
 retention:
   removed_resources_days: 30
   audit_days: 365
+
+# Web terminal: SSH to servers from the dashboard (admin / owner only, audited).
+terminal:
+  encryption_key: ""        # REQUIRED to enable: openssl rand -base64 32 (keep it safe)
+  websocket_url: ""         # browser-reachable API URL; default http.public_url
+  record: true              # record session output (asciicast v2) for replay
+  recordings_dir: "/var/lib/observepilot/terminal-recordings"
+  max_recording_bytes: 268435456
+  retention_days: 90
+  idle_timeout: 1h          # close after this long without keyboard input (0 = never)
+  max_duration: 12h
+  dial_timeout: 15s

@@ -75,6 +75,10 @@ func NewControlPlane(h *handler.Handler, log *zap.Logger, o Options) *echo.Echo 
 	ag.POST("/credential/rotate", h.AgentRotate)
 	ag.GET("/upgrade", h.AgentUpgrade)
 
+	// Web terminal WebSocket: authenticated by a single-use ticket issued by
+	// POST /servers/:id/terminal/sessions (browsers cannot send headers).
+	v1.GET("/terminal/sessions/:id/ws", h.TerminalWS)
+
 	// Human API (Keycloak OIDC).
 	u := v1.Group("", mw.User(h.Auth))
 	u.GET("/me", h.Me)
@@ -94,6 +98,15 @@ func NewControlPlane(h *handler.Handler, log *zap.Logger, o Options) *echo.Echo 
 	u.GET("/servers/:id/resources", h.ServerResources)
 	u.GET("/servers/:id/metrics", h.ServerMetrics)
 	u.POST("/servers/:id/tasks", h.ServerTask)
+	u.GET("/servers/:id/terminal/credential", h.GetTerminalCredential)
+	u.PUT("/servers/:id/terminal/credential", h.PutTerminalCredential)
+	u.DELETE("/servers/:id/terminal/credential", h.DeleteTerminalCredential)
+	u.POST("/servers/:id/terminal/credential/test", h.TestTerminalCredential)
+	u.POST("/servers/:id/terminal/sessions", h.OpenTerminal)
+	u.GET("/terminal/config", h.TerminalConfig)
+	u.GET("/terminal/credentials", h.ListTerminalCredentials)
+	u.GET("/terminal/sessions", h.ListTerminalSessions)
+	u.GET("/terminal/sessions/:id/recording", h.TerminalRecording)
 	u.GET("/resources", h.ListResources)
 	u.GET("/resources/:id", h.GetResource)
 

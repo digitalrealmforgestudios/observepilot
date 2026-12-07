@@ -23,6 +23,7 @@ type Config struct {
 	Alerting  AlertingConfig  `mapstructure:"alerting"`
 	Retention RetentionConfig `mapstructure:"retention"`
 	Tracing   TracingConfig   `mapstructure:"tracing"`
+	Terminal  TerminalConfig  `mapstructure:"terminal"`
 }
 
 // HTTPConfig is the control-plane REST listener.
@@ -103,6 +104,24 @@ type RetentionConfig struct {
 	AuditDays            int `mapstructure:"audit_days"`
 }
 
+// TerminalConfig configures the web SSH terminal. It is disabled until an
+// encryption key (for the stored SSH credentials) is set.
+type TerminalConfig struct {
+	// EncryptionKey is 32 random bytes, base64 or hex (openssl rand -base64 32).
+	EncryptionKey string `mapstructure:"encryption_key"`
+	// WebSocketURL is the browser-reachable base URL of this API for the
+	// terminal WebSocket; defaults to http.public_url.
+	WebSocketURL string `mapstructure:"websocket_url"`
+	// Record stores the output of every session (asciicast v2) in RecordingsDir.
+	Record            bool          `mapstructure:"record"`
+	RecordingsDir     string        `mapstructure:"recordings_dir"`
+	MaxRecordingBytes int64         `mapstructure:"max_recording_bytes"`
+	RetentionDays     int           `mapstructure:"retention_days"`
+	IdleTimeout       time.Duration `mapstructure:"idle_timeout"`
+	MaxDuration       time.Duration `mapstructure:"max_duration"`
+	DialTimeout       time.Duration `mapstructure:"dial_timeout"`
+}
+
 // TracingConfig configures the platform's own OpenTelemetry traces.
 type TracingConfig struct {
 	OTLPEndpoint string  `mapstructure:"otlp_endpoint"`
@@ -126,6 +145,9 @@ func Defaults() map[string]any {
 		"alerting.evaluation_interval":     "30s",
 		"retention.removed_resources_days": 30, "retention.audit_days": 365,
 		"tracing.otlp_endpoint": "", "tracing.sample_ratio": 0.1,
+		"terminal.encryption_key": "", "terminal.websocket_url": "", "terminal.record": true, "terminal.recordings_dir": "./data/terminal-recordings",
+		"terminal.max_recording_bytes": 256 << 20, "terminal.retention_days": 90, "terminal.idle_timeout": "1h", "terminal.max_duration": "12h",
+		"terminal.dial_timeout": "15s",
 	}
 }
 

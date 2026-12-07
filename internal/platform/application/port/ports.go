@@ -4,6 +4,7 @@ package port
 
 import (
 	"context"
+	"io"
 	"time"
 
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/agent"
@@ -12,6 +13,7 @@ import (
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/project"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/resource"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/server"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/terminal"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/user"
 	"github.com/digitalrealmforgestudios/observepilot/internal/shared/contract"
 )
@@ -132,6 +134,26 @@ type AuditRepository interface {
 	PurgeBefore(ctx context.Context, before time.Time) (int, error)
 }
 
+// TerminalRepository persists SSH terminal credentials and sessions.
+type TerminalRepository interface {
+	PutCredential(ctx context.Context, c terminal.Credential) error
+	GetCredential(ctx context.Context, serverID string) (terminal.Credential, error)
+	ListCredentials(ctx context.Context, orgID string) ([]terminal.Credential, error)
+	DeleteCredential(ctx context.Context, serverID string) error
+	// PinHostKey stores the host key fingerprint only when none is pinned yet.
+	PinHostKey(ctx context.Context, serverID, fingerprint string) error
+
+	CreateSession(ctx context.Context, s terminal.Session) error
+	GetSession(ctx context.Context, id string) (terminal.Session, error)
+	// ActivateSession moves a pending session to active atomically (single-use
+	// ticket); it fails with domain.ErrConflict when it is no longer pending.
+	ActivateSession(ctx context.Context, id string, at time.Time, clientIP string) error
+	UpdateSession(ctx context.Context, s terminal.Session) error
+	ListSessions(ctx context.Context, f terminal.Filter) ([]terminal.Session, error)
+	// PurgeSessionsBefore deletes ended sessions and returns their recording keys.
+	PurgeSessionsBefore(ctx context.Context, before time.Time) ([]string, error)
+}
+
 // Store aggregates all repositories.
 type Store struct {
 	Orgs      OrganizationRepository
@@ -145,6 +167,7 @@ type Store struct {
 	Releases  ReleaseRepository
 	Alerts    AlertRepository
 	Audit     AuditRepository
+	Terminal  TerminalRepository
 	Ping      func(ctx context.Context) error
 	Close     func() error
 }
@@ -232,3 +255,59 @@ type Claims struct {
 
 // Clock abstracts time for tests.
 type Clock func() time.Time
+
+// --- Terminal ------------------------------------------------------------------
+
+// SecretBox encrypts secrets at rest (SSH credentials). aad binds the
+// ciphertext to its owner so it cannot be moved to another record.
+type SecretBox interface {
+	Seal(plaintext, aad []byte) ([]byte, error)
+	Open(ciphertext, aad []byte) ([]byte, error)
+}
+
+// SSHTarget describes where and how to log in.
+type SSHTarget struct {
+	Address    string
+	Username   string
+	Password   string
+	PrivateKey []byte
+	Passphrase []byte
+	// HostKey is the pinned SHA256 fingerprint; empty = trust on first use.
+	HostKey    string
+	Cols, Rows int
+	Term       string
+	// Timeout bounds the network part (TCP connect, handshake, login); key
+	// decryption is not counted. 0 = only ctx.
+	Timeout time.Duration
+}
+
+// SSHDialer opens interactive shells over SSH.
+type SSHDialer interface {
+	// Open logs in, requests a PTY and starts the login shell. It returns
+	// the host key fingerprint presented by the server.
+	Open(ctx context.Context, t SSHTarget) (Shell, string, error)
+	// Check connects and logs in without starting a shell (connection test).
+	// It returns the host key fingerprint presented by the server.
+	Check(ctx context.Context, t SSHTarget) (string, error)
+	// CheckPrivateKey validates a private key (and passphrase) without dialing.
+	CheckPrivateKey(key, passphrase []byte) error
+}
+
+// Shell is an interactive remote shell with a PTY.
+type Shell interface {
+	io.Reader // PTY output
+	io.Writer // keyboard input
+	Resize(cols, rows int) error
+	// Wait blocks until the remote shell exits and returns its exit code
+	// (-1 when unknown).
+	Wait() (int, error)
+	Close() error
+}
+
+// RecordingStore stores terminal session recordings (asciicast v2). It is
+// object storage, never PostgreSQL.
+type RecordingStore interface {
+	Create(ctx context.Context, key string) (io.WriteCloser, error)
+	Open(ctx context.Context, key string) (io.ReadCloser, int64, error)
+	Delete(ctx context.Context, key string) error
+}

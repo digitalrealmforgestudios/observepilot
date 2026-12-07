@@ -833,6 +833,9 @@ Please report vulnerabilities privately through
   **disabled by default** and needs the server owner's opt-in in the local `agent.yaml`, the matching
   privileges (`firewall-admin` profile, `rbac-actions.yaml`) and the `infra:operate` permission (admin /
   owner). Every action is audited; Secrets are never read. See [docs/agent/remote-actions.md](docs/agent/remote-actions.md).
+- **Web terminal is opt-in.** SSH from the dashboard is disabled until `terminal.encryption_key` is set; it is
+  limited to admins / owners, SSH logins are encrypted at rest, host keys are pinned, and every session is
+  audited and recorded. See [docs/deployment/web-terminal.md](docs/deployment/web-terminal.md).
 
 
 ## Troubleshooting
@@ -923,6 +926,7 @@ writes `checksums.txt` and signs it with cosign (keyless). The installers downlo
 | Remote actions (firewall, Kubernetes) and on-demand tasks | [docs/agent/remote-actions.md](docs/agent/remote-actions.md) |
 | Integrations and SDK | [docs/agent/integrations-sdk.md](docs/agent/integrations-sdk.md) |
 | Deployment, HA, retention, backup | [docs/deployment/README.md](docs/deployment/README.md) |
+| Web terminal (SSH from the dashboard) | [docs/deployment/web-terminal.md](docs/deployment/web-terminal.md) |
 | REST API | [docs/api/README.md](docs/api/README.md) · [OpenAPI](api/openapi/observepilot.yaml) |
 | Technical specification | [AGENTS.md](AGENTS.md) |
 | Implementation progress | [CHECKLIST.md](CHECKLIST.md) |
