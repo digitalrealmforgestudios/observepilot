@@ -12,11 +12,28 @@ export class ApiError extends Error {
 }
 
 let tokenProvider: () => Promise<string | null> = async () => null;
+let refreshToken: () => Promise<boolean> = async () => false;
 let onUnauthorized: () => void = () => {};
 
-export function configureApi(opts: { token: () => Promise<string | null>; unauthorized: () => void }) {
+export function configureApi(opts: { token: () => Promise<string | null>; refresh?: () => Promise<boolean>; unauthorized: () => void }) {
   tokenProvider = opts.token;
+  refreshToken = opts.refresh ?? (async () => false);
   onUnauthorized = opts.unauthorized;
+}
+
+/** Sends an authenticated request. On a 401 the access token is refreshed
+ * once and the request retried; only when that fails is the session ended. */
+async function authFetch(url: string, init: RequestInit): Promise<Response> {
+  const send = async () => {
+    const token = await tokenProvider();
+    const headers = new Headers(init.headers);
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    return fetch(url, { ...init, headers, cache: "no-store" });
+  };
+  let res = await send();
+  if (res.status === 401 && (await refreshToken())) res = await send();
+  if (res.status === 401) onUnauthorized();
+  return res;
 }
 
 export type Query = Record<string, string | number | boolean | undefined | null>;
@@ -32,18 +49,14 @@ export function buildQuery(q?: Query): string {
 }
 
 export async function api<T>(path: string, opts: { method?: string; query?: Query; body?: unknown } = {}): Promise<T> {
-  const token = await tokenProvider();
-  const res = await fetch(`/api/v1${path}${buildQuery(opts.query)}`, {
+  const res = await authFetch(`/api/v1${path}${buildQuery(opts.query)}`, {
     method: opts.method ?? "GET",
     headers: {
       Accept: "application/json",
       ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    cache: "no-store",
   });
-  if (res.status === 401) onUnauthorized();
   if (!res.ok) {
     let body: { error?: string; message?: string } = {};
     try {
@@ -72,12 +85,7 @@ export async function openStream(path: string, query: Query, onData: (data: stri
 
 /** Authenticated GET returning the raw body text (e.g. terminal recordings). */
 export async function apiText(path: string, query?: Query): Promise<string> {
-  const token = await tokenProvider();
-  const res = await fetch(`/api/v1${path}${buildQuery(query)}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    cache: "no-store",
-  });
-  if (res.status === 401) onUnauthorized();
+  const res = await authFetch(`/api/v1${path}${buildQuery(query)}`, {});
   if (!res.ok) {
     let body: { error?: string; message?: string } = {};
     try {

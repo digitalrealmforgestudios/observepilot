@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth/auth-provider";
+import { TerminalDockProvider, useTerminalDock } from "@/features/terminal/terminal-dock";
 import { useScope } from "@/lib/api/scope";
 import { useApi } from "@/hooks/use-api";
 import { REFRESH_INTERVALS, TIME_RANGES, useTheme, useTimeRange, type ThemeChoice } from "@/lib/ui-state";
@@ -60,7 +61,7 @@ const NAV = [
   },
 ];
 
-/** Pinned at the bottom of the sidebar. */
+/** Pinned at the bottom of the sidebar: toggles the terminal dock. */
 const TERMINAL_ITEM = { href: "/terminal", label: "Terminal", icon: SquareTerminal };
 
 const ALL_ITEMS = [...NAV.flatMap((s) => s.items), TERMINAL_ITEM];
@@ -75,7 +76,16 @@ export function Logo({ className }: { className?: string }) {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  return (
+    <TerminalDockProvider>
+      <Shell>{children}</Shell>
+    </TerminalDockProvider>
+  );
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
+  const dock = useTerminalDock();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -99,7 +109,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     });
 
   return (
-    <div className="flex min-h-screen bg-background">
+    <div className="flex min-h-screen bg-background" style={{ "--sidebar-w": collapsed ? "60px" : "240px" } as React.CSSProperties}>
       <aside
         className={cn(
           "sticky top-0 hidden h-screen shrink-0 flex-col border-r border-white/5 bg-sidebar text-sidebar-foreground transition-[width] duration-200 md:flex",
@@ -118,7 +128,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onMenu={() => setMobileOpen(true)} />
-        <main className="min-w-0 flex-1 px-4 pb-10 pt-5 md:px-6">{children}</main>
+        {/* Bottom padding keeps the page scrollable past the docked terminal. */}
+        <main className="min-w-0 flex-1 px-4 pt-5 md:px-6" style={{ paddingBottom: 40 + dock.reserved }}>
+          {children}
+        </main>
       </div>
     </div>
   );
@@ -194,7 +207,7 @@ function SidebarContent({ collapsed, path, onToggle, onClose }: { collapsed: boo
         ))}
       </nav>
       <div className="space-y-1 border-t border-white/5 p-2">
-        <SidebarLink item={TERMINAL_ITEM} active={path === TERMINAL_ITEM.href || path.startsWith(`${TERMINAL_ITEM.href}/`)} collapsed={collapsed} />
+        <TerminalButton collapsed={collapsed} onClick={onClose} />
         {onToggle && (
           <button
             onClick={onToggle}
@@ -224,22 +237,33 @@ function SidebarContent({ collapsed, path, onToggle, onClose }: { collapsed: boo
   );
 }
 
-function SidebarLink({ item, active, collapsed }: { item: { href: string; label: string; icon: React.ComponentType<{ className?: string }> }; active: boolean; collapsed: boolean }) {
-  const Icon = item.icon;
+/** Opens, minimizes or restores the terminal dock (like a cloud console shell button). */
+function TerminalButton({ collapsed, onClick }: { collapsed: boolean; onClick?: () => void }) {
+  const dock = useTerminalDock();
+  const Icon = TERMINAL_ITEM.icon;
+  const active = dock.state === "open";
+  const label = dock.state === "open" ? "Minimize terminal" : dock.state === "minimized" ? "Restore terminal" : "Open terminal";
   return (
-    <Link
-      href={item.href}
-      title={collapsed ? item.label : undefined}
+    <button
+      onClick={() => {
+        dock.toggle();
+        onClick?.();
+      }}
+      title={collapsed ? label : undefined}
+      aria-label={label}
+      aria-pressed={active}
       className={cn(
-        "group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] transition-colors",
+        "group relative flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[13px] transition-colors",
         collapsed && "justify-center px-0",
         active ? "bg-white/[0.08] font-medium text-white" : "text-sidebar-foreground/65 hover:bg-white/[0.05] hover:text-sidebar-foreground",
       )}
     >
       {active && <span className="absolute inset-y-1.5 left-0 w-[3px] rounded-r-full bg-gradient-to-b from-[#5794F2] to-[#B877D9]" />}
-      <Icon className={cn("h-[18px] w-[18px] shrink-0", active ? "text-[#8AB8FF]" : "")} />
-      {!collapsed && <span className="flex-1 truncate">{item.label}</span>}
-    </Link>
+      <Icon className={cn("h-[18px] w-[18px] shrink-0", dock.state !== "closed" ? "text-[#8AB8FF]" : "")} />
+      {!collapsed && <span className="flex-1 truncate">{TERMINAL_ITEM.label}</span>}
+      {!collapsed && dock.state === "minimized" && <span className="rounded bg-white/10 px-1.5 text-[10px] text-sidebar-foreground/70">minimized</span>}
+      {collapsed && dock.state === "minimized" && <span className="absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full bg-[#8AB8FF]" />}
+    </button>
   );
 }
 
