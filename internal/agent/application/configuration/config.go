@@ -44,6 +44,7 @@ type Config struct {
 	Collectors   CollectorsConfig   `mapstructure:"collectors"`
 	Integrations IntegrationsConfig `mapstructure:"integrations"`
 	Upgrade      UpgradeConfig      `mapstructure:"upgrade"`
+	Receivers    ReceiversConfig    `mapstructure:"receivers"`
 	Actions      ActionsConfig      `mapstructure:"actions"`
 }
 
@@ -77,6 +78,22 @@ type TLSConfig struct {
 	GRPCInsecure       bool   `mapstructure:"grpc_insecure"` // plaintext gRPC (development only)
 }
 
+// ReceiversConfig configures telemetry receivers for instrumented applications.
+type ReceiversConfig struct {
+	OTLP OTLPReceiverConfig `mapstructure:"otlp"`
+}
+
+// OTLPReceiverConfig is the local OTLP receiver (APM traces, app metrics and
+// logs). Applications send to the agent; the agent queues and forwards.
+type OTLPReceiverConfig struct {
+	Enabled         bool     `mapstructure:"enabled"`
+	GRPCListen      string   `mapstructure:"grpc_listen"` // empty disables gRPC
+	HTTPListen      string   `mapstructure:"http_listen"` // empty disables HTTP
+	AuthToken       string   `mapstructure:"auth_token"`  // optional shared secret
+	MaxRequestBytes int      `mapstructure:"max_request_bytes"`
+	CORSOrigins     []string `mapstructure:"cors_origins"` // browser (web SDK) origins
+}
+
 // HealthConfig configures the local-only health endpoint.
 type HealthConfig struct {
 	Enabled bool   `mapstructure:"enabled"`
@@ -100,6 +117,7 @@ type PipelineConfig struct {
 	ExcludeMetrics   []string      `mapstructure:"exclude_metrics"`
 	IncludeMetrics   []string      `mapstructure:"include_metrics"`
 	RedactPatterns   []string      `mapstructure:"redact_patterns"`
+	RedactPII        []string      `mapstructure:"redact_pii"` // email, credit_card, jwt, ipv4, phone, iban, all
 	MaxAttrValueLen  int           `mapstructure:"max_attribute_value_length"`
 	MaxPointsPerName int           `mapstructure:"max_points_per_metric"`
 	Compression      string        `mapstructure:"compression"`
@@ -146,6 +164,21 @@ type CollectorsConfig struct {
 	Kubernetes KubernetesConfig `mapstructure:"kubernetes"`
 	Journald   JournaldConfig   `mapstructure:"journald"`
 	LogFiles   []LogFileConfig  `mapstructure:"log_files"`
+	Security   SecurityConfig   `mapstructure:"security"`
+}
+
+// SecurityConfig configures the security posture collector (Linux).
+type SecurityConfig struct {
+	Enabled           Toggle        `mapstructure:"enabled"`
+	Interval          time.Duration `mapstructure:"interval"`
+	FailedLoginWindow time.Duration `mapstructure:"failed_login_window"`
+	BruteForceLimit   int           `mapstructure:"brute_force_limit"`
+	// Trivy scans the images of running containers when Trivy is installed
+	// (auto) or always (true); false disables it.
+	Trivy           Toggle        `mapstructure:"trivy"`
+	TrivyPath       string        `mapstructure:"trivy_path"`
+	MaxImagesPerRun int           `mapstructure:"max_images_per_run"`
+	ScanInterval    time.Duration `mapstructure:"scan_interval"`
 }
 
 // ProcessConfig configures process monitoring with cardinality controls.

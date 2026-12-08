@@ -1,7 +1,14 @@
 # OpenTelemetry Collector (contrib) — ObservePilot telemetry gateway.
-# The Platform API ingest gateway authenticates agents, enforces tenant
-# attributes and forwards OTLP here with X-Scope-OrgID = organization ID.
-# Batching, retry and export are owned by the collector (AGENTS.md §15.2).
+# The Platform API ingest gateway authenticates agents / ingestion keys,
+# enforces tenant attributes and forwards OTLP here with
+# X-Scope-OrgID = organization ID. Batching, retry and export are owned by
+# the collector (AGENTS.md §15.2).
+#
+# APM: traces are stored in Tempo and, in the same pipeline, turned into RED
+# metrics (spanmetrics connector: apm_calls, apm_duration_bucket, apm_events)
+# and service-graph metrics (servicegraph connector:
+# traces_service_graph_request_*) written to VictoriaMetrics. The Platform
+# API reads them for the services list, service map and exceptions.
 
 extensions:
   health_check:
@@ -9,7 +16,7 @@ extensions:
   headers_setter:
     headers:
       - action: upsert
-        key: X-Scope-OrgID          # Loki tenant = ObservePilot organization
+        key: X-Scope-OrgID          # Loki / Tempo tenant = ObservePilot organization
         from_context: X-Scope-OrgID
 
 receivers:
@@ -22,6 +29,59 @@ receivers:
         endpoint: 0.0.0.0:4317
         include_metadata: true
 
+connectors:
+  # RED metrics per service / operation from every span.
+  spanmetrics:
+    namespace: apm
+    histogram:
+      unit: s
+      explicit:
+        buckets: [2ms, 5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2s, 2.5s, 5s, 10s, 30s, 60s]
+    # Bounded, low-cardinality span attributes (OpenTelemetry semantic
+    # conventions, old and new names). Never add user / request IDs here.
+    dimensions:
+      - name: http.request.method
+      - name: http.method
+      - name: http.response.status_code
+      - name: http.status_code
+      - name: http.route
+      - name: rpc.system
+      - name: rpc.service
+      - name: rpc.method
+      - name: db.system
+      - name: db.name
+      - name: db.namespace
+      - name: db.operation
+      - name: messaging.system
+      - name: messaging.destination.name
+      - name: server.address
+      - name: net.peer.name
+      - name: peer.service
+    events:
+      enabled: true                 # exceptions per type → apm_events{exception_type}
+      dimensions:
+        - name: exception.type
+    aggregation_temporality: AGGREGATION_TEMPORALITY_CUMULATIVE
+    metrics_flush_interval: 15s
+    metrics_expiration: 10m
+    resource_metrics_key_attributes:
+      - service.name
+      - deployment.environment
+      - observepilot.organization.id
+      - observepilot.project.id
+
+  # Service dependency graph (client → server edges, databases, externals).
+  servicegraph:
+    latency_histogram_buckets: [2ms, 5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s, 10s, 30s]
+    dimensions:
+      - observepilot.organization.id
+      - observepilot.project.id
+    virtual_node_peer_attributes: [peer.service, db.name, db.system, server.address, net.peer.name, messaging.destination.name]
+    store:
+      ttl: 10s
+      max_items: 20000
+    metrics_flush_interval: 15s
+
 processors:
   memory_limiter:
     check_interval: 1s
@@ -32,6 +92,28 @@ processors:
     timeout: 5s
     metadata_keys: [X-Scope-OrgID]  # never mix tenants in one batch
     metadata_cardinality_limit: 1000
+  batch/apm:
+    send_batch_size: 8192
+    timeout: 10s
+
+  # APM metrics: keep only tenant + environment resource attributes (the
+  # service name is already a data point attribute) so arbitrary application
+  # resource attributes (process.pid, host.*, …) never become labels; copy
+  # the service-graph tenant dimensions to the tenant labels used by the
+  # Platform API scope filter (extra_label).
+  transform/apm:
+    error_mode: ignore
+    metric_statements:
+      - context: resource
+        statements:
+          - keep_keys(attributes, ["deployment.environment", "observepilot.organization.id", "observepilot.project.id"])
+      - context: datapoint
+        statements:
+          - set(attributes["observepilot.organization.id"], attributes["server_observepilot.organization.id"]) where attributes["server_observepilot.organization.id"] != nil
+          - set(attributes["observepilot.organization.id"], attributes["client_observepilot.organization.id"]) where attributes["observepilot.organization.id"] == nil and attributes["client_observepilot.organization.id"] != nil
+          - set(attributes["observepilot.project.id"], attributes["server_observepilot.project.id"]) where attributes["server_observepilot.project.id"] != nil
+          - set(attributes["observepilot.project.id"], attributes["client_observepilot.project.id"]) where attributes["observepilot.project.id"] == nil and attributes["client_observepilot.project.id"] != nil
+          - delete_matching_keys(attributes, "^(client|server)_observepilot\\..*")
 
 exporters:
   # Metrics → VictoriaMetrics. Resource attributes become labels; names are
@@ -62,13 +144,18 @@ exporters:
       enabled: true
       queue_size: 5000
 
-  # Traces → Tempo (optional).
+  # Traces → Tempo, tenant per organization.
   otlp/tempo:
     endpoint: tempo:4317
     tls:
       insecure: true
     auth:
       authenticator: headers_setter
+    retry_on_failure:
+      enabled: true
+    sending_queue:
+      enabled: true
+      queue_size: 5000
 
 service:
   extensions: [health_check, headers_setter]
@@ -77,6 +164,10 @@ service:
       receivers: [otlp]
       processors: [memory_limiter, batch]
       exporters: [prometheusremotewrite/victoriametrics]
+    metrics/apm:
+      receivers: [spanmetrics, servicegraph]
+      processors: [memory_limiter, transform/apm, batch/apm]
+      exporters: [prometheusremotewrite/victoriametrics]
     logs:
       receivers: [otlp]
       processors: [memory_limiter, batch]
@@ -84,7 +175,7 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [otlp/tempo]
+      exporters: [otlp/tempo, spanmetrics, servicegraph]
   telemetry:
     metrics:
       level: normal

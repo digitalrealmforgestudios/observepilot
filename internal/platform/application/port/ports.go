@@ -9,9 +9,12 @@ import (
 
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/agent"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/alert"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/dashboard"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/ingestkey"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/organization"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/project"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/resource"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/security"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/server"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/terminal"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/user"
@@ -154,22 +157,70 @@ type TerminalRepository interface {
 	PurgeSessionsBefore(ctx context.Context, before time.Time) ([]string, error)
 }
 
+// IngestKeyRepository persists project ingestion keys (stored hashed).
+type IngestKeyRepository interface {
+	Create(ctx context.Context, k ingestkey.Key) error
+	Get(ctx context.Context, id string) (ingestkey.Key, error)
+	GetByHash(ctx context.Context, hash string) (ingestkey.Key, error)
+	List(ctx context.Context, orgID, projectID string) ([]ingestkey.Key, error)
+	Revoke(ctx context.Context, id string, at time.Time) error
+	// Touch records the last use (best effort, rate limited by the caller).
+	Touch(ctx context.Context, id string, at time.Time) error
+}
+
+// SettingsRepository stores small JSON settings documents per tenant scope
+// (APM Apdex thresholds, FinOps pricing, …). projectID may be empty.
+type SettingsRepository interface {
+	Get(ctx context.Context, orgID, projectID, key string) ([]byte, error)
+	Put(ctx context.Context, orgID, projectID, key string, value []byte, at time.Time) error
+}
+
+// DashboardRepository persists custom dashboards and saved queries.
+type DashboardRepository interface {
+	Create(ctx context.Context, d dashboard.Dashboard) error
+	// Update replaces the dashboard when its stored version equals
+	// d.Version-1 (optimistic concurrency); domain.ErrConflict otherwise.
+	Update(ctx context.Context, d dashboard.Dashboard) error
+	Delete(ctx context.Context, id string) error
+	Get(ctx context.Context, id string) (dashboard.Dashboard, error)
+	GetByUID(ctx context.Context, orgID, uid string) (dashboard.Dashboard, error)
+	List(ctx context.Context, orgID, projectID string) ([]dashboard.Dashboard, error)
+
+	CreateQuery(ctx context.Context, q dashboard.SavedQuery) error
+	UpdateQuery(ctx context.Context, q dashboard.SavedQuery) error
+	DeleteQuery(ctx context.Context, id string) error
+	GetQuery(ctx context.Context, id string) (dashboard.SavedQuery, error)
+	ListQueries(ctx context.Context, orgID, projectID, kind string) ([]dashboard.SavedQuery, error)
+}
+
+// SecurityRepository keeps the latest security report per server.
+type SecurityRepository interface {
+	Put(ctx context.Context, r security.Report) error
+	Get(ctx context.Context, serverID string) (security.Report, error)
+	List(ctx context.Context, orgID, projectID string) ([]security.Report, error)
+	Delete(ctx context.Context, serverID string) error
+}
+
 // Store aggregates all repositories.
 type Store struct {
-	Orgs      OrganizationRepository
-	Projects  ProjectRepository
-	Users     UserRepository
-	Tokens    EnrollmentTokenRepository
-	Agents    AgentRepository
-	Servers   ServerRepository
-	Resources ResourceRepository
-	Configs   ConfigRepository
-	Releases  ReleaseRepository
-	Alerts    AlertRepository
-	Audit     AuditRepository
-	Terminal  TerminalRepository
-	Ping      func(ctx context.Context) error
-	Close     func() error
+	Orgs       OrganizationRepository
+	Projects   ProjectRepository
+	Users      UserRepository
+	Tokens     EnrollmentTokenRepository
+	Agents     AgentRepository
+	Servers    ServerRepository
+	Resources  ResourceRepository
+	Configs    ConfigRepository
+	Releases   ReleaseRepository
+	Alerts     AlertRepository
+	Audit      AuditRepository
+	Terminal   TerminalRepository
+	IngestKeys IngestKeyRepository
+	Settings   SettingsRepository
+	Dashboards DashboardRepository
+	Security   SecurityRepository
+	Ping       func(ctx context.Context) error
+	Close      func() error
 }
 
 // --- External systems --------------------------------------------------------
@@ -184,12 +235,43 @@ type Scope struct {
 type MetricsStore interface {
 	QueryRange(ctx context.Context, scope Scope, query string, start, end time.Time, step time.Duration) ([]contract.MetricSeries, error)
 	QueryInstant(ctx context.Context, scope Scope, query string, at time.Time) ([]contract.MetricSeries, error)
+	// LabelValues lists the values of a label among series matching the
+	// selectors (dashboard variables).
+	LabelValues(ctx context.Context, scope Scope, label string, match []string, start, end time.Time) ([]string, error)
 	Ping(ctx context.Context) error
 }
 
 // LogStore queries log storage (Loki).
 type LogStore interface {
 	Query(ctx context.Context, scope Scope, logql string, start, end time.Time, limit int, forward bool) ([]contract.LogEntry, error)
+	// QueryMetricRange evaluates a LogQL metric query (count_over_time, rate…)
+	// over a range: metrics derived from logs.
+	QueryMetricRange(ctx context.Context, scope Scope, logql string, start, end time.Time, step time.Duration) ([]contract.MetricSeries, error)
+	// QueryMetricInstant evaluates a LogQL metric query at one instant (log alerts).
+	QueryMetricInstant(ctx context.Context, scope Scope, logql string, at time.Time) ([]contract.MetricSeries, error)
+	Ping(ctx context.Context) error
+}
+
+// TraceSearch is a TraceQL search.
+type TraceSearch struct {
+	Query           string // TraceQL, already scoped by the application layer
+	Start           time.Time
+	End             time.Time
+	Limit           int // traces
+	SpansPerSpanSet int
+}
+
+// TraceStore queries trace storage (Grafana Tempo). Organizations are Tempo
+// tenants (X-Scope-OrgID), giving hard isolation like Loki.
+type TraceStore interface {
+	Search(ctx context.Context, scope Scope, q TraceSearch) (contract.TraceSearchResult, error)
+	// Trace returns the full trace as OTLP TracesData (protobuf).
+	Trace(ctx context.Context, scope Scope, traceID string, start, end time.Time) ([]byte, error)
+	// Tags lists attribute names of a scope (span, resource, intrinsic).
+	Tags(ctx context.Context, scope Scope, attrScope string, start, end time.Time) ([]string, error)
+	// TagValues lists values of an attribute (e.g. resource.service.name),
+	// optionally restricted by a TraceQL query.
+	TagValues(ctx context.Context, scope Scope, tag, query string, start, end time.Time) ([]string, error)
 	Ping(ctx context.Context) error
 }
 
@@ -310,4 +392,37 @@ type RecordingStore interface {
 	Create(ctx context.Context, key string) (io.WriteCloser, error)
 	Open(ctx context.Context, key string) (io.ReadCloser, int64, error)
 	Delete(ctx context.Context, key string) error
+}
+
+// --- AI assistant ---------------------------------------------------------------
+
+// AssistantTool is a read-only tool the assistant can call. Run receives the
+// raw JSON input chosen by the model and returns text (usually JSON) for it.
+type AssistantTool struct {
+	Name        string
+	Description string
+	Properties  map[string]any // JSON schema properties
+	Required    []string
+	Run         func(ctx context.Context, input []byte) (string, error)
+}
+
+// AssistantTurn is one text turn of the conversation history.
+type AssistantTurn struct {
+	Role string // user, assistant
+	Text string
+}
+
+// AssistantEvent is streamed to the client while the assistant works.
+type AssistantEvent struct {
+	Type    string `json:"type"` // tool_call, tool_result, text, error, done
+	Tool    string `json:"tool,omitempty"`
+	Input   string `json:"input,omitempty"`
+	Text    string `json:"text,omitempty"`
+	IsError bool   `json:"is_error,omitempty"`
+}
+
+// AssistantModel runs the tool-use loop with a large language model.
+type AssistantModel interface {
+	Run(ctx context.Context, system string, history []AssistantTurn, tools []AssistantTool, emit func(AssistantEvent)) (string, error)
+	Model() string
 }

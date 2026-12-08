@@ -111,6 +111,35 @@ func (h *Handler) QueryLogs(c echo.Context) error {
 	return response.OK(c, out, err)
 }
 
+// LogPatterns handles GET /api/v1/logs/patterns (same filters as /logs).
+func (h *Handler) LogPatterns(c echo.Context) error {
+	scope, err := request.Scope(c, h.Store)
+	if err != nil {
+		return response.Error(c, err)
+	}
+	q, err := h.logQuery(c)
+	if err != nil {
+		return response.Error(c, err)
+	}
+	q.Limit = request.Int(c, "limit", 5000)
+	out, err := h.Telemetry.LogPatterns(c.Request().Context(), scope, q)
+	return response.OK(c, out, err)
+}
+
+// LogMetrics handles POST /api/v1/logs/metrics (LogQL metric query).
+func (h *Handler) LogMetrics(c echo.Context) error {
+	scope, err := request.Scope(c, h.Store)
+	if err != nil {
+		return response.Error(c, err)
+	}
+	var in contract.LogMetricRequest
+	if err := c.Bind(&in); err != nil {
+		return response.Error(c, domain.ErrInvalid)
+	}
+	out, err := h.Telemetry.LogMetrics(c.Request().Context(), scope, in)
+	return response.OK(c, out, err)
+}
+
 // StreamLogs handles GET /api/v1/logs/stream — live tail over Server-Sent
 // Events. The platform polls Loki and pushes new lines; the browser never
 // talks to Loki directly.

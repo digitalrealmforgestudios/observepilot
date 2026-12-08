@@ -26,6 +26,13 @@ data:
       enrollment_token_file: /etc/observepilot/enrollment/node-token
     health:
       listen: 127.0.0.1:8790
+    # APM: pods send OTLP to the agent on their node
+    # (OTEL_EXPORTER_OTLP_ENDPOINT=http://$(NODE_IP):4318, see docs/apm/kubernetes.md).
+    receivers:
+      otlp:
+        enabled: true
+        grpc_listen: 0.0.0.0:4317
+        http_listen: 0.0.0.0:4318
     discovery:
       docker: { enabled: auto }
       service: { enabled: auto }

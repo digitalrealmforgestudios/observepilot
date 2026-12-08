@@ -207,23 +207,24 @@ type ruleRow struct {
 	Enabled        bool      `db:"enabled"`
 	CreatedBy      string    `db:"created_by"`
 	CreatedAt      time.Time `db:"created_at"`
+	Source         string    `db:"source"`
 }
 
 func (r ruleRow) domain() alert.Rule {
-	return alert.Rule{ID: r.ID, OrgID: r.OrganizationID, ProjectID: r.ProjectID, Name: r.Name, Description: r.Description, Expr: r.Expr,
+	return alert.Rule{ID: r.ID, Source: r.Source, OrgID: r.OrganizationID, ProjectID: r.ProjectID, Name: r.Name, Description: r.Description, Expr: r.Expr,
 		Operator: r.Operator, Threshold: r.Threshold, For: time.Duration(r.ForSeconds) * time.Second, Severity: r.Severity, Labels: r.Labels,
 		Enabled: r.Enabled, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt}
 }
 
 func (r *alertRepo) CreateRule(ctx context.Context, x alert.Rule) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO alert_rules (id, organization_id, project_id, name, description, expr, operator, threshold, for_seconds, severity, labels, enabled, created_by, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, x.ID, x.OrgID, x.ProjectID, x.Name, x.Description, x.Expr, x.Operator, x.Threshold,
-		int64(x.For.Seconds()), x.Severity, JSONMap(x.Labels), x.Enabled, x.CreatedBy, x.CreatedAt)
+	_, err := r.db.ExecContext(ctx, `INSERT INTO alert_rules (id, organization_id, project_id, name, description, expr, operator, threshold, for_seconds, severity, labels, enabled, created_by, created_at, source)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, x.ID, x.OrgID, x.ProjectID, x.Name, x.Description, x.Expr, x.Operator, x.Threshold,
+		int64(x.For.Seconds()), x.Severity, JSONMap(x.Labels), x.Enabled, x.CreatedBy, x.CreatedAt, ruleSource(x.Source))
 	return mapErr(err)
 }
 func (r *alertRepo) UpdateRule(ctx context.Context, x alert.Rule) error {
-	res, err := r.db.ExecContext(ctx, `UPDATE alert_rules SET name=$2, description=$3, expr=$4, operator=$5, threshold=$6, for_seconds=$7, severity=$8, labels=$9, enabled=$10 WHERE id=$1`,
-		x.ID, x.Name, x.Description, x.Expr, x.Operator, x.Threshold, int64(x.For.Seconds()), x.Severity, JSONMap(x.Labels), x.Enabled)
+	res, err := r.db.ExecContext(ctx, `UPDATE alert_rules SET name=$2, description=$3, expr=$4, operator=$5, threshold=$6, for_seconds=$7, severity=$8, labels=$9, enabled=$10, source=$11 WHERE id=$1`,
+		x.ID, x.Name, x.Description, x.Expr, x.Operator, x.Threshold, int64(x.For.Seconds()), x.Severity, JSONMap(x.Labels), x.Enabled, ruleSource(x.Source))
 	return affected(res, err)
 }
 func (r *alertRepo) DeleteRule(ctx context.Context, id string) error {
@@ -251,6 +252,13 @@ func (r *alertRepo) ListRules(ctx context.Context, orgID, projectID string) ([]a
 }
 func (r *alertRepo) ListEnabledRules(ctx context.Context) ([]alert.Rule, error) {
 	return r.rules(ctx, `SELECT * FROM alert_rules WHERE enabled`)
+}
+
+func ruleSource(s string) string {
+	if s == "" {
+		return alert.SourceMetrics
+	}
+	return s
 }
 
 type alertRow struct {

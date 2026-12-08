@@ -12,13 +12,21 @@ import (
 	agentapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/agent"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/audit"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/auth"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/ingest"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/delivery/http/response"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/agent"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/ingestkey"
 	"github.com/digitalrealmforgestudios/observepilot/internal/shared/contract"
 )
 
-const agentKey = "observepilot.agent"
+const (
+	agentKey  = "observepilot.agent"
+	tenantKey = "observepilot.ingest.tenant"
+)
+
+// IngestKeyHeader carries an ingestion key (alternative to Authorization: Bearer).
+const IngestKeyHeader = "X-ObservePilot-Ingest-Key"
 
 // Logger logs each request with structured fields.
 func Logger(log *zap.Logger) echo.MiddlewareFunc {
@@ -99,6 +107,45 @@ func Agent(svc *agentapp.Service) echo.MiddlewareFunc {
 			return next(c)
 		}
 	}
+}
+
+// Ingest authenticates the data plane: an agent (agent ID header + agent
+// credential) or an application with a project ingestion key
+// ("Authorization: Bearer opk_…" or the X-ObservePilot-Ingest-Key header).
+func Ingest(agents *agentapp.Service, keys *ingest.KeyCache) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			tok := bearer(c)
+			if k := strings.TrimSpace(c.Request().Header.Get(IngestKeyHeader)); k != "" {
+				tok = k
+			}
+			if ingestkey.IsKey(tok) && c.Request().Header.Get(contract.HeaderAgentID) == "" {
+				t, err := keys.Authenticate(c.Request().Context(), tok)
+				if err != nil {
+					return response.Error(c, err)
+				}
+				c.Set(tenantKey, t)
+				ctx := audit.WithActor(c.Request().Context(), audit.Actor{ID: t.KeyID, Type: "ingest_key"})
+				c.SetRequest(c.Request().WithContext(ctx))
+				return next(c)
+			}
+			a, err := agents.Authenticate(c.Request().Context(), c.Request().Header.Get(contract.HeaderAgentID), tok)
+			if err != nil {
+				return response.Error(c, err)
+			}
+			c.Set(agentKey, a)
+			c.Set(tenantKey, ingest.TenantFromAgent(a))
+			ctx := audit.WithActor(c.Request().Context(), audit.Actor{ID: a.ID, Type: "agent"})
+			c.SetRequest(c.Request().WithContext(ctx))
+			return next(c)
+		}
+	}
+}
+
+// TenantFrom returns the authenticated data-plane tenant.
+func TenantFrom(c echo.Context) ingest.Tenant {
+	t, _ := c.Get(tenantKey).(ingest.Tenant)
+	return t
 }
 
 // AgentFrom returns the authenticated agent.

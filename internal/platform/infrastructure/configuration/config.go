@@ -3,6 +3,7 @@ package configuration
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/digitalrealmforgestudios/observepilot/internal/shared/configutil"
@@ -24,7 +25,26 @@ type Config struct {
 	Retention RetentionConfig `mapstructure:"retention"`
 	Tracing   TracingConfig   `mapstructure:"tracing"`
 	Terminal  TerminalConfig  `mapstructure:"terminal"`
+	Assistant AssistantConfig `mapstructure:"assistant"`
 }
+
+// AssistantConfig configures the AI assistant on any OpenAI-compatible
+// Chat Completions API (OpenAI, Azure OpenAI, OpenRouter, LiteLLM and other
+// AI routers, vLLM, Ollama, …). It is enabled when host and model are set.
+// Tool results (metrics, logs, traces of the caller's scope) are sent to the
+// configured provider. The OPENAPI_HOST, OPENAPI_MODEL and OPENAPI_APIKEY
+// environment variables are accepted as well.
+type AssistantConfig struct {
+	Host          string            `mapstructure:"host"`    // e.g. https://api.openai.com/v1
+	Model         string            `mapstructure:"model"`   // provider / router model name
+	APIKey        string            `mapstructure:"api_key"` // optional for local servers
+	MaxIterations int               `mapstructure:"max_iterations"`
+	Timeout       time.Duration     `mapstructure:"timeout"`
+	Headers       map[string]string `mapstructure:"headers"` // extra headers, e.g. OpenRouter HTTP-Referer
+}
+
+// Enabled reports whether the assistant is configured.
+func (a AssistantConfig) Enabled() bool { return a.Host != "" && a.Model != "" }
 
 // HTTPConfig is the control-plane REST listener.
 type HTTPConfig struct {
@@ -43,6 +63,13 @@ type IngestConfig struct {
 	PublicURL    string `mapstructure:"public_url"`
 	CollectorURL string `mapstructure:"collector_url"` // OTLP/HTTP of the OTel Collector
 	MaxBytes     int    `mapstructure:"max_bytes"`
+	// GRPCListen is the OTLP/gRPC receiver for applications using an
+	// ingestion key (and agents); empty disables it.
+	GRPCListen string `mapstructure:"grpc_listen"`
+	// GRPCPublicAddress is shown to users configuring OTLP/gRPC exporters.
+	GRPCPublicAddress string `mapstructure:"grpc_public_address"`
+	// CORSOrigins allows browser instrumentation to post OTLP/HTTP.
+	CORSOrigins []string `mapstructure:"cors_origins"`
 }
 
 // GRPCConfig is the agent control stream listener.
@@ -135,6 +162,7 @@ func Defaults() map[string]any {
 		"http.listen": ":8080", "http.public_url": "http://localhost:8080", "http.cors_origins": []string{"http://localhost:3000"},
 		"http.tls_cert": "", "http.tls_key": "", "http.timeout": "60s", "http.static_dir": "",
 		"ingest.listen": ":4319", "ingest.public_url": "http://localhost:4319", "ingest.collector_url": "", "ingest.max_bytes": 16 << 20,
+		"ingest.grpc_listen": ":4317", "ingest.grpc_public_address": "localhost:4317", "ingest.cors_origins": []string{},
 		"grpc.listen": ":9090", "grpc.public_address": "localhost:9090", "grpc.tls_cert": "", "grpc.tls_key": "",
 		"storage.driver": "postgres", "storage.postgres_dsn": "postgres://observepilot:observepilot@localhost:5432/observepilot?sslmode=disable", "storage.max_conns": 20,
 		"redis.url": "",
@@ -148,6 +176,7 @@ func Defaults() map[string]any {
 		"terminal.encryption_key": "", "terminal.websocket_url": "", "terminal.record": true, "terminal.recordings_dir": "./data/terminal-recordings",
 		"terminal.max_recording_bytes": 256 << 20, "terminal.retention_days": 90, "terminal.idle_timeout": "1h", "terminal.max_duration": "12h",
 		"terminal.dial_timeout": "15s",
+		"assistant.host":        "", "assistant.model": "", "assistant.api_key": "", "assistant.max_iterations": 12, "assistant.timeout": "5m",
 	}
 }
 
@@ -156,6 +185,15 @@ func Load(file string) (*Config, error) {
 	var c Config
 	if _, err := configutil.Load(file, "OBSERVEPILOT_API", Defaults(), &c); err != nil {
 		return nil, err
+	}
+	// Generic OpenAI-compatible settings also come from OPENAPI_* variables.
+	for _, kv := range []struct {
+		env string
+		dst *string
+	}{{"OPENAPI_HOST", &c.Assistant.Host}, {"OPENAPI_MODEL", &c.Assistant.Model}, {"OPENAPI_APIKEY", &c.Assistant.APIKey}} {
+		if *kv.dst == "" {
+			*kv.dst = os.Getenv(kv.env)
+		}
 	}
 	switch c.Storage.Driver {
 	case "postgres", "memory":

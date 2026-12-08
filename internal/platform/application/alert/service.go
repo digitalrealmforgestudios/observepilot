@@ -24,11 +24,18 @@ import (
 type Service struct {
 	store    port.Store
 	metrics  port.MetricsStore
+	logs     port.LogStore // log-based alert rules (optional)
 	notifier port.Notifier
 	locker   port.Locker
 	audit    *audit.Service
 	log      *zap.Logger
 	now      port.Clock
+}
+
+// WithLogs enables log-based alert rules (LogQL metric queries on Loki).
+func (s *Service) WithLogs(l port.LogStore) *Service {
+	s.logs = l
+	return s
 }
 
 // NewService creates the service.
@@ -336,7 +343,21 @@ func (s *Service) EvaluateAll(ctx context.Context) error {
 // Evaluate evaluates one rule: each returned series is an alert candidate.
 func (s *Service) Evaluate(ctx context.Context, r alert.Rule) error {
 	now := s.now()
-	series, err := s.metrics.QueryInstant(ctx, port.Scope{OrganizationID: r.OrgID, ProjectID: r.ProjectID}, r.Expr, now)
+	scope := port.Scope{OrganizationID: r.OrgID, ProjectID: r.ProjectID}
+	var series []contract.MetricSeries
+	var err error
+	if r.Source == alert.SourceLogs {
+		if s.logs == nil {
+			return fmt.Errorf("%w: log storage not configured", domain.ErrUnavailable)
+		}
+		q, qerr := scopeLogQL(r.Expr, scope)
+		if qerr != nil {
+			return qerr
+		}
+		series, err = s.logs.QueryMetricInstant(ctx, scope, q, now)
+	} else {
+		series, err = s.metrics.QueryInstant(ctx, scope, r.Expr, now)
+	}
 	if err != nil {
 		return err
 	}
@@ -438,13 +459,17 @@ func fromDTO(in contract.AlertRule) (alert.Rule, error) {
 			return alert.Rule{}, fmt.Errorf("%w: invalid for duration", domain.ErrInvalid)
 		}
 	}
-	return alert.Rule{ProjectID: in.ProjectID, Name: in.Name, Description: in.Description, Expr: in.Expr, Operator: in.Operator,
+	return alert.Rule{ProjectID: in.ProjectID, Source: in.Source, Name: in.Name, Description: in.Description, Expr: in.Expr, Operator: in.Operator,
 		Threshold: in.Threshold, For: d, Severity: in.Severity, Labels: in.Labels, Enabled: in.Enabled}, nil
 }
 
 // RuleDTO maps a rule.
 func RuleDTO(r alert.Rule) contract.AlertRule {
-	return contract.AlertRule{ID: r.ID, ProjectID: r.ProjectID, Name: r.Name, Description: r.Description, Expr: r.Expr, Operator: r.Operator,
+	source := r.Source
+	if source == "" {
+		source = alert.SourceMetrics
+	}
+	return contract.AlertRule{ID: r.ID, ProjectID: r.ProjectID, Source: source, Name: r.Name, Description: r.Description, Expr: r.Expr, Operator: r.Operator,
 		Threshold: r.Threshold, For: r.For.String(), Severity: r.Severity, Labels: r.Labels, Enabled: r.Enabled, CreatedAt: r.CreatedAt}
 }
 
@@ -468,6 +493,13 @@ func firstTime(ts ...time.Time) time.Time {
 	return time.Time{}
 }
 
+// scopeLogQL is set by the composition root to the telemetry LogQL scoper
+// (keeps this package independent of the telemetry service).
+var scopeLogQL = func(q string, _ port.Scope) (string, error) { return q, nil }
+
+// SetLogQLScoper installs the function that restricts LogQL to a project.
+func SetLogQLScoper(f func(string, port.Scope) (string, error)) { scopeLogQL = f }
+
 // DefaultRules returns starter rules created for new projects.
 func DefaultRules(projectID string) []contract.AlertRule {
 	return []contract.AlertRule{
@@ -477,5 +509,8 @@ func DefaultRules(projectID string) []contract.AlertRule {
 		{ProjectID: projectID, Name: "ContainerRestarting", Expr: `sum by (host_name, container_name) (increase(container_restarts[15m]))`, Operator: ">", Threshold: 3, For: "0s", Severity: "warning", Enabled: true},
 		{ProjectID: projectID, Name: "SystemServiceFailed", Expr: `max by (host_name, service_name) (system_service_failed)`, Operator: "==", Threshold: 1, For: "2m", Severity: "critical", Enabled: true},
 		{ProjectID: projectID, Name: "TLSCertificateExpiring", Expr: `min by (probe_name) (probe_tls_cert_expiry)`, Operator: "<", Threshold: 14 * 24 * 3600, For: "0s", Severity: "warning", Enabled: true},
+		{ProjectID: projectID, Name: "SSHBruteForce", Description: "Many failed SSH logins in the last 24 hours", Expr: `max by (host_name) (security_ssh_failed_logins)`, Operator: ">", Threshold: 500, For: "0s", Severity: "warning", Enabled: true},
+		{ProjectID: projectID, Name: "CriticalVulnerabilities", Description: "Running container images with critical CVEs", Expr: `sum by (host_name) (security_vulnerabilities{severity="critical"})`, Operator: ">", Threshold: 0, For: "0s", Severity: "warning", Enabled: true},
+		{ProjectID: projectID, Name: "SecurityUpdatesPending", Description: "Security updates waiting to be installed", Expr: `max by (host_name) (security_packages_upgradable{type="security"})`, Operator: ">", Threshold: 0, For: "24h", Severity: "info", Enabled: true},
 	}
 }

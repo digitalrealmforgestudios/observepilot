@@ -31,6 +31,18 @@ health:
   enabled: true
   listen: 127.0.0.1:8790     # local only: /healthz /status /inventory /metrics
 
+# Local OTLP receiver for instrumented applications (APM traces, app metrics
+# and logs). Point OTEL_EXPORTER_OTLP_ENDPOINT at the agent; telemetry is
+# queued on disk and forwarded with the agent identity. See docs/apm/.
+receivers:
+  otlp:
+    enabled: true
+    grpc_listen: 127.0.0.1:4317   # 0.0.0.0:4317 to accept containers / other hosts (firewall it)
+    http_listen: 127.0.0.1:4318
+    auth_token: ""                # optional: require "Authorization: Bearer <token>"
+    max_request_bytes: 16777216
+    cors_origins: []              # browser instrumentation origins, e.g. https://app.example.com
+
 buffer:                      # persistent telemetry queue
   max_bytes: 268435456       # 256 MiB on disk
   max_age: 72h
@@ -44,6 +56,7 @@ pipeline:
   max_backoff: 5m
   exclude_metrics: []        # regexes, e.g. ["^process\\."]
   redact_patterns: []        # extra regexes masked in logs
+  redact_pii: []             # built-in PII rules: email, credit_card, jwt, ipv4, phone, iban, all
   max_points_per_metric: 2000
   compression: gzip
 
@@ -66,6 +79,18 @@ discovery:
   app_service: { enabled: true, interval: 60s }
 
 collectors:
+  # Security posture (Linux): SSH hardening, firewall, pending security
+  # updates, failed SSH logins, exposed ports, file permissions and — when
+  # Trivy is installed — CVEs of running container images. See docs/security.
+  security:
+    enabled: auto
+    interval: 1h
+    failed_login_window: 24h
+    brute_force_limit: 100
+    trivy: auto                  # auto | true | false
+    trivy_path: ""
+    max_images_per_run: 10
+    scan_interval: 24h
   host:    { enabled: true, interval: 15s }
   disk:    { enabled: true, interval: 30s }
   network: { enabled: true, interval: 15s }

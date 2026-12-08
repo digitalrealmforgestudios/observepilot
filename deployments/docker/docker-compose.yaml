@@ -3,7 +3,9 @@
 # Dashboard:  http://localhost:${OP_DASHBOARD_PORT:-3000}
 # API:        http://localhost:${OP_API_PORT:-8080}   (agents enroll here)
 # Keycloak:   http://localhost:${OP_KEYCLOAK_PORT:-8081} (admin / admin)
-# Optional profiles: --profile traces (Tempo), --profile archive (MinIO), --profile grafana
+# APM: applications send OTLP to an agent (localhost:4317/4318) or directly
+# to the ingest endpoint with an ingestion key (http :4319, gRPC :4317).
+# Optional profiles: --profile archive (MinIO), --profile grafana
 #
 # All state lives in named volumes, so `docker compose down` + `up` keeps the
 # data. Only `docker compose down -v` deletes it.
@@ -56,11 +58,22 @@ services:
       - ../observability/loki/loki.yaml:/etc/loki/loki.yaml:ro
       - loki:/loki
 
+  # Tempo runs as UID 10001; volumes created by older versions are root-owned.
+  tempo-init:
+    image: grafana/tempo:2.7.2
+    user: root
+    entrypoint: ["chown", "-R", "10001:10001", "/var/tempo"]
+    volumes: [tempo:/var/tempo]
+    restart: "no"
+
   tempo:
     <<: *restart
-    image: grafana/tempo:2.6.1
-    profiles: [traces]
-    command: ["-config.file=/etc/tempo.yaml"]
+    image: grafana/tempo:2.7.2
+    depends_on:
+      tempo-init: { condition: service_completed_successfully }
+    command: ["-config.file=/etc/tempo.yaml", "-config.expand-env=true"]
+    environment:
+      TEMPO_RETENTION: ${OP_TRACES_RETENTION:-168h}   # trace retention policy
     volumes:
       - ../observability/tempo/tempo.yaml:/etc/tempo.yaml:ro
       - tempo:/var/tempo
@@ -71,7 +84,7 @@ services:
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes:
       - ../observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
-    depends_on: [victoriametrics, loki]
+    depends_on: [victoriametrics, loki, tempo]
 
   keycloak:
     <<: *restart
@@ -110,6 +123,7 @@ services:
       OBSERVEPILOT_API_HTTP_CORS_ORIGINS: http://localhost:3000
       OBSERVEPILOT_API_INGEST_PUBLIC_URL: ${OP_INGEST_URL:-http://localhost:4319}
       OBSERVEPILOT_API_INGEST_COLLECTOR_URL: http://otel-collector:4318
+      OBSERVEPILOT_API_INGEST_GRPC_PUBLIC_ADDRESS: ${OP_INGEST_GRPC_ADDR:-localhost:4317}
       OBSERVEPILOT_API_GRPC_PUBLIC_ADDRESS: ${OP_CONTROL_ADDR:-localhost:9090}
       OBSERVEPILOT_API_STORAGE_POSTGRES_DSN: postgres://observepilot:${OP_POSTGRES_PASSWORD:-observepilot}@postgres:5432/observepilot?sslmode=disable
       OBSERVEPILOT_API_REDIS_URL: redis://redis:6379/0
@@ -122,10 +136,18 @@ services:
       # with: openssl rand -base64 32. Keep it: it decrypts the stored SSH logins.
       OBSERVEPILOT_API_TERMINAL_ENCRYPTION_KEY: ${OP_TERMINAL_ENCRYPTION_KEY:-}
       OBSERVEPILOT_API_TERMINAL_RECORDINGS_DIR: /var/lib/observepilot/terminal-recordings
+      # AI assistant on any OpenAI-compatible API (/v1/chat/completions):
+      # OpenAI, OpenRouter, LiteLLM or another AI router, vLLM, Ollama, …
+      # Disabled while OPENAPI_HOST / OPENAPI_MODEL are empty. Questions and the
+      # data the assistant reads are sent to that provider (docs/assistant).
+      OPENAPI_HOST: ${OPENAPI_HOST:-}
+      OPENAPI_MODEL: ${OPENAPI_MODEL:-}
+      OPENAPI_APIKEY: ${OPENAPI_APIKEY:-}
     volumes: [terminal-recordings:/var/lib/observepilot/terminal-recordings]
     ports:
       - "${OP_API_PORT:-8080}:8080"     # control plane (CLI, dashboard, agent management)
-      - "${OP_INGEST_PORT:-4319}:4319"  # data plane (OTLP from agents)
+      - "${OP_INGEST_PORT:-4319}:4319"  # data plane (OTLP/HTTP from agents and apps with an ingestion key)
+      - "${OP_INGEST_GRPC_PORT:-4317}:4317"  # data plane (OTLP/gRPC from apps with an ingestion key)
       - "${OP_GRPC_PORT:-9090}:9090"    # agent control stream
     depends_on:
       postgres: { condition: service_healthy }

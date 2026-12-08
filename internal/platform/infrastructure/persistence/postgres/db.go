@@ -63,6 +63,7 @@ func NewStore(db *sqlx.DB) port.Store {
 		Orgs: &orgRepo{db}, Projects: &projectRepo{db}, Users: &userRepo{db}, Tokens: &tokenRepo{db}, Agents: &agentRepo{db},
 		Servers: &serverRepo{db}, Resources: &resourceRepo{db}, Configs: &configRepo{db}, Releases: &releaseRepo{db},
 		Alerts: &alertRepo{db}, Audit: &auditRepo{db}, Terminal: &terminalRepo{db},
+		IngestKeys: &ingestKeyRepo{db}, Settings: &settingsRepo{db}, Dashboards: &dashboardRepo{db}, Security: &securityRepo{db},
 		Ping:  func(ctx context.Context) error { return db.PingContext(ctx) },
 		Close: db.Close,
 	}

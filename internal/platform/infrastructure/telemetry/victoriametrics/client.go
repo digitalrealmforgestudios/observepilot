@@ -85,6 +85,49 @@ func (c *Client) QueryInstant(ctx context.Context, scope port.Scope, query strin
 	return c.do(ctx, "/api/v1/query", v)
 }
 
+// LabelValues implements port.MetricsStore.
+func (c *Client) LabelValues(ctx context.Context, scope port.Scope, label string, match []string, start, end time.Time) ([]string, error) {
+	v := url.Values{}
+	for _, m := range match {
+		if strings.TrimSpace(m) != "" {
+			v.Add("match[]", m)
+		}
+	}
+	if !start.IsZero() {
+		v.Set("start", strconv.FormatInt(start.Unix(), 10))
+	}
+	if !end.IsZero() {
+		v.Set("end", strconv.FormatInt(end.Unix(), 10))
+	}
+	v.Set("limit", "1000")
+	if err := scopeParams(v, scope); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/api/v1/label/"+url.PathEscape(label)+"/values", strings.NewReader(v.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: metrics storage (VictoriaMetrics) unreachable: %v", domain.ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	var out struct {
+		Status string   `json:"status"`
+		Error  string   `json:"error"`
+		Data   []string `json:"data"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("%w: victoriametrics returned %d: %s", domain.ErrUnavailable, resp.StatusCode, truncate(string(body)))
+	}
+	if out.Status != "success" {
+		return nil, fmt.Errorf("%w: %s", domain.ErrInvalid, out.Error)
+	}
+	return out.Data, nil
+}
+
 // Ping implements port.MetricsStore.
 func (c *Client) Ping(ctx context.Context) error {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/health", nil)

@@ -23,9 +23,17 @@ const (
 // Severities ordered by importance.
 var severityRank = map[string]int{"info": 1, "warning": 2, "critical": 3}
 
-// Rule is a threshold rule evaluated against a MetricsQL expression.
+// Rule sources: what the expression is evaluated against.
+const (
+	SourceMetrics = "metrics" // MetricsQL on VictoriaMetrics (default)
+	SourceLogs    = "logs"    // LogQL metric query on Loki (log-based alerts)
+)
+
+// Rule is a threshold rule evaluated against a MetricsQL expression or, for
+// log-based alerts, a LogQL metric query.
 type Rule struct {
 	ID          string
+	Source      string
 	ProjectID   string
 	OrgID       string
 	Name        string
@@ -54,6 +62,8 @@ func (r Rule) Validate() error {
 		return fmt.Errorf("%w: severity must be info, warning or critical", domain.ErrInvalid)
 	case r.For < 0:
 		return fmt.Errorf("%w: for must be >= 0", domain.ErrInvalid)
+	case r.Source != "" && r.Source != SourceMetrics && r.Source != SourceLogs:
+		return fmt.Errorf("%w: source must be metrics or logs", domain.ErrInvalid)
 	}
 	return nil
 }

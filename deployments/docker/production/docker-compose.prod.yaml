@@ -73,6 +73,7 @@ services:
       OBSERVEPILOT_API_HTTP_CORS_ORIGINS: https://${OP_DOMAIN}
       OBSERVEPILOT_API_INGEST_PUBLIC_URL: https://ingest.${OP_DOMAIN}
       OBSERVEPILOT_API_INGEST_COLLECTOR_URL: http://observepilot-otel-collector:4318
+      OBSERVEPILOT_API_INGEST_GRPC_PUBLIC_ADDRESS: otlp.${OP_DOMAIN}:443
       OBSERVEPILOT_API_GRPC_PUBLIC_ADDRESS: control.${OP_DOMAIN}:443
       # Existing PostgreSQL: OP_POSTGRES_DSN. Default: the bundled one.
       OBSERVEPILOT_API_STORAGE_POSTGRES_DSN: ${OP_POSTGRES_DSN:-postgres://observepilot:${OP_POSTGRES_PASSWORD:-}@observepilot-postgres:5432/observepilot?sslmode=disable}

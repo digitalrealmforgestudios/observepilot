@@ -246,6 +246,25 @@ func (p *Pipeline) flush(ctx context.Context) {
 	}
 }
 
+// EnqueueOTLP persists an already encoded OTLP/protobuf request (telemetry
+// received from instrumented applications by the local OTLP receiver). It
+// goes through the same persistent queue, retry and backoff as the agent's
+// own telemetry.
+func (p *Pipeline) EnqueueOTLP(ctx context.Context, sig Signal, body []byte) error {
+	if len(body) == 0 {
+		return nil
+	}
+	if err := p.queue.Enqueue(context.WithoutCancel(ctx), sig, body); err != nil {
+		p.droppedExport.Add(1)
+		return err
+	}
+	select {
+	case p.wakeCh <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
 func (p *Pipeline) enqueue(ctx context.Context, sig Signal, body []byte) {
 	if err := p.queue.Enqueue(context.WithoutCancel(ctx), sig, body); err != nil {
 		p.log.Warn("enqueue failed; batch dropped", zap.String("signal", sig.String()), zap.Error(err))

@@ -1,10 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity, BarChart3, Eye, EyeOff, History, LineChart, Play, Plus, Trash2 } from "lucide-react";
+import { Activity, BarChart3, Bookmark, Eye, EyeOff, History, LineChart, Play, Plus, Trash2 } from "lucide-react";
 import { MetricPanel, defaultName } from "@/components/panels/panel";
 import { PageHeader } from "@/components/layouts/app-shell";
 import { Button, Kbd, Segmented, Select, Textarea } from "@/components/ui";
+import { useQueryClient } from "@tanstack/react-query";
+import { useApi } from "@/hooks/use-api";
+import { api } from "@/lib/api/client";
+import { useScope } from "@/lib/api/scope";
+import type { SavedQuery } from "@/types/dashboards";
 import type { Unit } from "@/lib/units";
 import { cn } from "@/lib/utils";
 
@@ -154,6 +159,7 @@ export function MetricsExplorer() {
               <span className="text-[11px] text-muted-foreground">
                 <Kbd>⌘</Kbd> / <Kbd>Ctrl</Kbd> + <Kbd>Enter</Kbd>
               </span>
+              <SaveQueryButton query={queries[0]?.text ?? ""} />
               {queries.length < 4 && (
                 <Button
                   size="sm"
@@ -230,6 +236,13 @@ export function MetricsExplorer() {
               ))}
             </div>
           </div>
+          <SavedQueries
+            onPick={(text) => {
+              const next = queries.map((q, i) => (i === 0 ? { ...q, text, enabled: true } : q));
+              setQueries(next);
+              run(next);
+            }}
+          />
           <div className="panel p-3">
             <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
               <History className="h-3.5 w-3.5" /> History
@@ -252,6 +265,68 @@ export function MetricsExplorer() {
             )}
           </div>
         </aside>
+      </div>
+    </div>
+  );
+}
+
+function SaveQueryButton({ query }: { query: string }) {
+  const { params } = useScope();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      disabled={!query.trim() || busy}
+      onClick={async () => {
+        const name = window.prompt("Name of the saved query", query.slice(0, 60));
+        if (!name) return;
+        setBusy(true);
+        try {
+          await api("/saved-queries", { method: "POST", query: params, body: { name, kind: "metrics", query } });
+          qc.invalidateQueries({ queryKey: ["/saved-queries"] });
+        } catch (e) {
+          window.alert((e as Error).message);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <Bookmark className="h-3.5 w-3.5" /> Save
+    </Button>
+  );
+}
+
+function SavedQueries({ onPick }: { onPick: (q: string) => void }) {
+  const { params } = useScope();
+  const qc = useQueryClient();
+  const saved = useApi<SavedQuery[]>("/saved-queries", { kind: "metrics" }, { retry: false });
+  if (!saved.data?.length) return null;
+  return (
+    <div className="panel p-3">
+      <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+        <Bookmark className="h-3.5 w-3.5" /> Saved queries
+      </div>
+      <div className="max-h-64 space-y-0.5 overflow-y-auto">
+        {saved.data.map((q) => (
+          <div key={q.id} className="group flex items-center gap-1">
+            <button onClick={() => onPick(q.query)} className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground" title={q.query}>
+              {q.name}
+            </button>
+            <button
+              className="rounded p-1 text-muted-foreground opacity-0 hover:text-danger group-hover:opacity-100"
+              aria-label={`Delete ${q.name}`}
+              onClick={async () => {
+                if (!window.confirm(`Delete saved query "${q.name}"?`)) return;
+                await api(`/saved-queries/${q.id}`, { method: "DELETE", query: params }).catch((e: Error) => window.alert(e.message));
+                qc.invalidateQueries({ queryKey: ["/saved-queries"] });
+              }}
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+        ))}
       </div>
     </div>
   );

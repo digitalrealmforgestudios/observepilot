@@ -56,17 +56,20 @@ export function LogViewer({
   height = 480,
   showHistogram = true,
   onFilter,
+  initialSearch,
 }: {
   filter: LogFilter;
   height?: number;
   showHistogram?: boolean;
+  /** Pre-filled search text (e.g. from a log pattern). */
+  initialSearch?: string;
   /** Enables clickable source facets (container / pod / service). */
   onFilter?: (patch: Partial<LogFilter>) => void;
 }) {
   const { params } = useScope();
   const { range, rangeSeconds } = useTimeRange();
-  const [search, setSearch] = useState("");
-  const [debounced, setDebounced] = useState("");
+  const [search, setSearch] = useState(initialSearch ?? "");
+  const [debounced, setDebounced] = useState(initialSearch ?? "");
   const [severity, setSeverity] = useState<"" | "error" | "warn" | "info" | "debug">("");
   const [live, setLive] = useState(false);
   const [order, setOrder] = useState<"desc" | "asc">("desc");

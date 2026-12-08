@@ -5,7 +5,8 @@ import { Filter, RotateCcw, ScrollText } from "lucide-react";
 import { useApi } from "@/hooks/use-api";
 import { PageHeader } from "@/components/layouts/app-shell";
 import { LogViewer, type LogFilter } from "@/components/infrastructure/log-viewer";
-import { Button, Input, Select } from "@/components/ui";
+import { Button, Input, Select, Tabs } from "@/components/ui";
+import { LogMetrics, LogPatterns } from "./log-intelligence";
 import type { Page, Resource, Server } from "@/types/api";
 
 const SOURCES = [
@@ -20,6 +21,8 @@ const SOURCES = [
 export function LogsExplorer() {
   const [f, setF] = useState<LogFilter>({});
   const [key, setKey] = useState(0);
+  const [tab, setTab] = useState<"logs" | "patterns" | "metrics">("logs");
+  const [search, setSearch] = useState<string>();
   const servers = useApi<Page<Server>>("/servers", { limit: 500 });
   const containers = useApi<Page<Resource>>("/docker/containers", { limit: 2000 }, { retry: false });
   const set = (k: keyof LogFilter) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF((x) => ({ ...x, [k]: e.target.value || undefined }));
@@ -73,7 +76,27 @@ export function LogsExplorer() {
           <Input placeholder="Service / unit" onChange={set("service")} />
         </div>
       </div>
-      <LogViewer filter={f} height={620} />
+      <Tabs
+        className="mb-3"
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { id: "logs", label: "Logs" },
+          { id: "patterns", label: "Patterns" },
+          { id: "metrics", label: "Log metrics" },
+        ]}
+      />
+      {tab === "logs" && <LogViewer key={search ?? ""} filter={f} height={620} initialSearch={search} />}
+      {tab === "patterns" && (
+        <LogPatterns
+          filter={f}
+          onSearch={(s) => {
+            setSearch(s);
+            setTab("logs");
+          }}
+        />
+      )}
+      {tab === "metrics" && <LogMetrics />}
     </div>
   );
 }

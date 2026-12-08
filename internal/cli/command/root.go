@@ -55,7 +55,7 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(
 		loginCmd(app), logoutCmd(app), whoamiCmd(app), contextCmd(app),
 		serverCmd(app), agentCmd(app), dockerCmd(app), kubernetesCmd(app),
-		metricsCmd(app), logsCmd(app), alertsCmd(app), diagnoseCmd(app),
+		metricsCmd(app), logsCmd(app), alertsCmd(app), diagnoseCmd(app), dashboardsCmd(app),
 		versionCmd(),
 	)
 	return root

@@ -174,6 +174,7 @@ export interface Overview {
 export interface AlertRule {
   id: string;
   project_id: string;
+  source?: "metrics" | "logs";
   name: string;
   description?: string;
   expr: string;

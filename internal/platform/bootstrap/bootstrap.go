@@ -17,12 +17,17 @@ import (
 
 	agentapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/agent"
 	alertapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/alert"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/apm"
+	assistantapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/assistant"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/audit"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/auth"
+	dashboardapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/dashboard"
+	finopsapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/finops"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/ingest"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/inventory"
 	orgapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/organization"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/port"
+	securityapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/security"
 	serverapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/server"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/application/telemetry"
 	terminalapp "github.com/digitalrealmforgestudios/observepilot/internal/platform/application/terminal"
@@ -30,6 +35,7 @@ import (
 	httpdelivery "github.com/digitalrealmforgestudios/observepilot/internal/platform/delivery/http"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/delivery/http/handler"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/domain/organization"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/assistant/openai"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/auth/keycloak"
 	redisinfra "github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/cache/redis"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/configuration"
@@ -39,6 +45,7 @@ import (
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/persistence/postgres"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/telemetry/loki"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/telemetry/otlpforward"
+	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/telemetry/tempo"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/telemetry/victoriametrics"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/terminal/recording"
 	"github.com/digitalrealmforgestudios/observepilot/internal/platform/infrastructure/terminal/secretbox"
@@ -59,6 +66,7 @@ type App struct {
 	inv     *inventory.Service
 	locker  port.Locker
 	term    *terminalapp.Service
+	ingest  *ingest.Service
 	closers []func() error
 }
 
@@ -168,6 +176,17 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ap
 		defer cancel()
 		return logs.Ping(c)
 	}
+	var traceStore port.TraceStore
+	if tc := tempo.New(cfg.Telemetry.TempoURL, 60*time.Second); tc != nil {
+		traceStore = tc
+		checks["tempo"] = func() error {
+			c, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			return tc.Ping(c)
+		}
+	} else {
+		log.Info("telemetry.tempo_url not set: APM trace search is disabled (RED metrics still work)")
+	}
 	var fwd port.TelemetryForwarder = otlpforward.Discard{}
 	if cfg.Ingest.CollectorURL != "" {
 		fwd = otlpforward.New(cfg.Ingest.CollectorURL, 15*time.Second)
@@ -184,7 +203,8 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ap
 	agentSvc := agentapp.NewService(store, presence, bus, auditSvc, log.Named("agents"), now, agentapp.Options{
 		PublicURL: cfg.HTTP.PublicURL, IngestURL: cfg.Ingest.PublicURL, ControlGRPCAddress: cfg.GRPC.PublicAddress, HeartbeatInterval: 30 * time.Second,
 	})
-	alertSvc := alertapp.NewService(store, metrics, notify.New(cfg.HTTP.PublicURL), locker, auditSvc, log.Named("alerts"), now)
+	alertSvc := alertapp.NewService(store, metrics, notify.New(cfg.HTTP.PublicURL), locker, auditSvc, log.Named("alerts"), now).WithLogs(logs)
+	alertapp.SetLogQLScoper(telemetry.ScopeLogQL)
 	invSvc := inventory.NewService(store, now)
 	app.agents, app.alerts, app.inv = agentSvc, alertSvc, invSvc
 
@@ -205,11 +225,30 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ap
 		return nil, err
 	}
 	app.term = termSvc
+	ingestSvc := ingest.NewService(fwd, limiter, store, cfg.Ingest.MaxBytes)
+	app.ingest = ingestSvc
+	apmSvc := apm.NewService(metrics, traceStore, logs, store, apm.Options{IngestHTTP: cfg.Ingest.PublicURL, IngestGRPC: cfg.Ingest.GRPCPublicAddress}, now)
+	telemetrySvc := telemetry.NewService(metrics, logs, now)
+	securitySvc := securityapp.NewService(store, now)
+	finopsSvc := finopsapp.NewService(metrics, store, now)
+	var assistantModel port.AssistantModel
+	if ac := cfg.Assistant; ac.Enabled() {
+		assistantModel = openai.New(openai.Options{Host: ac.Host, APIKey: ac.APIKey, Model: ac.Model, MaxIterations: ac.MaxIterations,
+			Timeout: ac.Timeout, Headers: ac.Headers})
+		log.Info("AI assistant enabled", zap.String("endpoint", openai.Endpoint(ac.Host)), zap.String("model", ac.Model))
+	}
+	assistantSvc := assistantapp.NewService(assistantModel, assistantapp.Deps{Store: store, Telemetry: telemetrySvc, APM: apmSvc, Alerts: alertSvc,
+		Security: securitySvc, FinOps: finopsSvc}, auditSvc, now)
 	app.handler = &handler.Handler{
-		Tasks: taskSvc,
-		Log:   log, Store: store, Auth: authSvc, Orgs: orgapp.NewService(store, auditSvc, now), Agents: agentSvc,
-		Servers: serverapp.NewService(store, auditSvc, now), Inventory: invSvc, Telemetry: telemetry.NewService(metrics, logs, now),
-		Alerts: alertSvc, Audit: auditSvc, Ingest: ingest.NewService(fwd, limiter, store, cfg.Ingest.MaxBytes),
+		Assistant: assistantSvc,
+		APM:       apmSvc, IngestKeys: ingest.NewKeyService(store, ingestSvc.Keys(), auditSvc, now),
+		Dashboards: dashboardapp.NewService(store, auditSvc, now),
+		Security:   securitySvc,
+		FinOps:     finopsSvc,
+		Tasks:      taskSvc,
+		Log:        log, Store: store, Auth: authSvc, Orgs: orgapp.NewService(store, auditSvc, now), Agents: agentSvc,
+		Servers: serverapp.NewService(store, auditSvc, now), Inventory: invSvc, Telemetry: telemetrySvc,
+		Alerts: alertSvc, Audit: auditSvc, Ingest: ingestSvc,
 		Terminal: termSvc, TerminalOpts: termOpts,
 		AuthInfo: handler.AuthInfo{Mode: cfg.Auth.Mode, Issuer: cfg.Auth.Issuer, CLIClientID: cfg.Auth.CLIClient, WebClientID: cfg.Auth.WebClient},
 		Version:  buildinfo.Version, Checks: checks, Now: now,
@@ -224,7 +263,7 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ap
 func (a *App) Run(ctx context.Context) error {
 	cfg, log := a.cfg, a.log
 	cp := httpdelivery.NewControlPlane(a.handler, log.Named("http"), httpdelivery.Options{CORSOrigins: cfg.HTTP.CORSOrigins, StaticDir: cfg.HTTP.StaticDir})
-	dp := httpdelivery.NewDataPlane(a.handler, log.Named("ingest"))
+	dp := httpdelivery.NewDataPlane(a.handler, log.Named("ingest"), cfg.Ingest.CORSOrigins)
 
 	servers := []*http.Server{
 		{Addr: cfg.HTTP.Listen, Handler: cp, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second},
@@ -270,6 +309,23 @@ func (a *App) Run(ctx context.Context) error {
 			errCh <- err
 		}
 	}()
+	// OTLP/gRPC receiver of the data plane (applications with an ingestion key).
+	var otlpGS *grpc.Server
+	if cfg.Ingest.GRPCListen != "" {
+		otlpGS = grpc.NewServer(append(gopts, grpc.MaxRecvMsgSize(cfg.Ingest.MaxBytes))...)
+		controlgrpc.NewOTLPServer(a.agents, a.ingest).Register(otlpGS)
+		olis, err := net.Listen("tcp", cfg.Ingest.GRPCListen)
+		if err != nil {
+			return fmt.Errorf("otlp grpc listen %s: %w", cfg.Ingest.GRPCListen, err)
+		}
+		go func() {
+			log.Info("OTLP gRPC ingest listening", zap.String("addr", cfg.Ingest.GRPCListen))
+			if err := otlpGS.Serve(olis); err != nil {
+				errCh <- err
+			}
+		}()
+		defer otlpGS.GracefulStop()
+	}
 	go func() { _ = a.control.Run(ctx) }()
 	go a.alerts.RunEvaluator(ctx, cfg.Alerting.EvaluationInterval)
 	go a.jobs(ctx)

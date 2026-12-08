@@ -30,6 +30,13 @@ services:
       traefik.http.routers.observepilot-control.service: observepilot-control
       traefik.http.services.observepilot-control.loadbalancer.server.port: "9090"
       traefik.http.services.observepilot-control.loadbalancer.server.scheme: h2c
+      # OTLP/gRPC from applications with an ingestion key (APM)
+      traefik.http.routers.observepilot-otlp.rule: Host(`otlp.${OP_DOMAIN}`)
+      traefik.http.routers.observepilot-otlp.entrypoints: ${OP_TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.observepilot-otlp.tls.certresolver: ${OP_TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.routers.observepilot-otlp.service: observepilot-otlp
+      traefik.http.services.observepilot-otlp.loadbalancer.server.port: "4317"
+      traefik.http.services.observepilot-otlp.loadbalancer.server.scheme: h2c
 
   dashboard:
     networks:
