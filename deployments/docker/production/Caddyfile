@@ -22,6 +22,11 @@ ingest.{$OP_DOMAIN} {
 	reverse_proxy api:4319
 }
 
+otlp.{$OP_DOMAIN} {
+	# OTLP/gRPC from applications with an ingestion key (APM).
+	reverse_proxy h2c://api:4317
+}
+
 control.{$OP_DOMAIN} {
 	# gRPC agent control stream (HTTP/2 cleartext to the API container).
 	reverse_proxy h2c://api:9090

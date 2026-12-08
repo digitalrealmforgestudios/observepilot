@@ -6,29 +6,38 @@ import { useEffect, useRef, useState } from "react";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  AlertOctagon,
   Bell,
   Bot,
   ChevronDown,
   ChevronRight,
   Clock,
   Container,
+  Gauge,
   LayoutDashboard,
+  LayoutGrid,
   LogOut,
   Menu,
   Monitor,
   Moon,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
+  PiggyBank,
   RefreshCw,
+  Route,
   ScrollText,
   Server,
+  ShieldCheck,
   ShipWheel,
+  Sparkles,
   SquareTerminal,
   Sun,
   X,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth/auth-provider";
 import { TerminalDockProvider, useTerminalDock } from "@/features/terminal/terminal-dock";
+import { AssistantProvider, useAssistant } from "@/features/assistant/assistant-panel";
 import { useScope } from "@/lib/api/scope";
 import { useApi } from "@/hooks/use-api";
 import { REFRESH_INTERVALS, TIME_RANGES, useTheme, useTimeRange, type ThemeChoice } from "@/lib/ui-state";
@@ -46,8 +55,18 @@ const NAV = [
     ],
   },
   {
+    section: "APM",
+    items: [
+      { href: "/apm/services", label: "Services", icon: Gauge },
+      { href: "/apm/traces", label: "Traces", icon: Route },
+      { href: "/apm/service-map", label: "Service Map", icon: Network },
+      { href: "/apm/exceptions", label: "Exceptions", icon: AlertOctagon },
+    ],
+  },
+  {
     section: "Explore",
     items: [
+      { href: "/dashboards", label: "Dashboards", icon: LayoutGrid },
       { href: "/metrics", label: "Metrics", icon: Activity },
       { href: "/logs", label: "Logs", icon: ScrollText },
     ],
@@ -56,6 +75,8 @@ const NAV = [
     section: "Operate",
     items: [
       { href: "/alerts", label: "Alerts", icon: Bell },
+      { href: "/security", label: "Security", icon: ShieldCheck },
+      { href: "/finops", label: "FinOps", icon: PiggyBank },
       { href: "/agents", label: "Agents", icon: Bot },
     ],
   },
@@ -78,7 +99,9 @@ export function Logo({ className }: { className?: string }) {
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <TerminalDockProvider>
-      <Shell>{children}</Shell>
+      <AssistantProvider>
+        <Shell>{children}</Shell>
+      </AssistantProvider>
     </TerminalDockProvider>
   );
 }
@@ -313,11 +336,30 @@ function TopBar({ onMenu }: { onMenu: () => void }) {
           />
           <span className="mx-1 h-5 w-px bg-border" />
         </div>
+        <AskAIButton />
         <TimePicker />
         <RefreshButton />
         <ThemeToggle />
       </div>
     </header>
+  );
+}
+
+function AskAIButton() {
+  const a = useAssistant();
+  return (
+    <button
+      onClick={a.toggle}
+      className={cn(
+        "flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors",
+        a.isOpen ? "border-primary/50 bg-primary/10 text-primary" : "border-border bg-panel hover:border-border-strong",
+      )}
+      title="AI assistant"
+      aria-pressed={a.isOpen}
+    >
+      <Sparkles className="h-3.5 w-3.5 text-primary" />
+      <span className="hidden sm:inline">Ask AI</span>
+    </button>
   );
 }
 

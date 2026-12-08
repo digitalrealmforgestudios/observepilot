@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 
@@ -107,18 +108,22 @@ func (h *Handler) AgentUpgrade(c echo.Context) error {
 // OTLP handles POST /v1/{metrics,logs,traces} on the data-plane listener.
 func (h *Handler) OTLP(signal string) echo.HandlerFunc {
 	return func(c echo.Context) error {
-		ct := c.Request().Header.Get(echo.HeaderContentType)
-		if ct != "" && ct != "application/x-protobuf" {
-			return response.Error(c, fmt.Errorf("%w: only application/x-protobuf is supported", domain.ErrInvalid))
+		ct := strings.ToLower(strings.TrimSpace(strings.SplitN(c.Request().Header.Get(echo.HeaderContentType), ";", 2)[0]))
+		isJSON := ct == "application/json"
+		if ct != "" && ct != "application/x-protobuf" && ct != "application/protobuf" && !isJSON {
+			return response.Error(c, fmt.Errorf("%w: content type must be application/x-protobuf or application/json (OTLP/HTTP)", domain.ErrInvalid))
 		}
 		body, err := readBody(c, h.Ingest.MaxBytes())
 		if err != nil {
 			return response.Error(c, err)
 		}
-		err = h.Ingest.Ingest(c.Request().Context(), middleware.AgentFrom(c), signal, body)
+		err = h.Ingest.IngestTenant(c.Request().Context(), middleware.TenantFrom(c), signal, body, isJSON)
 		var ce *otlpforward.Error
 		switch {
 		case err == nil:
+			if isJSON {
+				return c.JSONBlob(http.StatusOK, []byte("{}"))
+			}
 			// Empty ExportXServiceResponse (protobuf) is a zero-length body.
 			return c.Blob(http.StatusOK, "application/x-protobuf", nil)
 		case errors.As(err, &ce):

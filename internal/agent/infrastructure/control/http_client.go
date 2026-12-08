@@ -71,6 +71,11 @@ func (c *HTTPClient) PublishInventory(ctx context.Context, creds appcontrol.Cred
 	return out, err
 }
 
+// PublishSecurity sends the security posture report of the server.
+func (c *HTTPClient) PublishSecurity(ctx context.Context, creds appcontrol.Credentials, rep contract.SecurityReport) error {
+	return c.do(ctx, http.MethodPost, "/api/v1/agent/security", &creds, rep, nil)
+}
+
 // RotateCredential implements PlatformClient.
 func (c *HTTPClient) RotateCredential(ctx context.Context, creds appcontrol.Credentials) (contract.RotateCredentialResponse, error) {
 	var out contract.RotateCredentialResponse

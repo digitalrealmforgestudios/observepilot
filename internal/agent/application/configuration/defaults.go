@@ -55,6 +55,7 @@ func Defaults() map[string]any {
 		"pipeline.exclude_metrics":            []string{},
 		"pipeline.include_metrics":            []string{},
 		"pipeline.redact_patterns":            []string{},
+		"pipeline.redact_pii":                 []string{},
 		"pipeline.max_attribute_value_length": 1024,
 		"pipeline.max_points_per_metric":      2000,
 		"pipeline.compression":                "gzip",
@@ -134,6 +135,22 @@ func Defaults() map[string]any {
 
 		"integrations.auto_detect": true,
 		"integrations.interval":    "30s",
+
+		"collectors.security.enabled":             "auto",
+		"collectors.security.interval":            "1h",
+		"collectors.security.failed_login_window": "24h",
+		"collectors.security.brute_force_limit":   100,
+		"collectors.security.trivy":               "auto",
+		"collectors.security.trivy_path":          "",
+		"collectors.security.max_images_per_run":  10,
+		"collectors.security.scan_interval":       "24h",
+
+		"receivers.otlp.enabled":           true,
+		"receivers.otlp.grpc_listen":       "127.0.0.1:4317",
+		"receivers.otlp.http_listen":       "127.0.0.1:4318",
+		"receivers.otlp.auth_token":        "",
+		"receivers.otlp.max_request_bytes": 16 << 20,
+		"receivers.otlp.cors_origins":      []string{},
 
 		"upgrade.enabled":        false,
 		"upgrade.check_interval": "1h",

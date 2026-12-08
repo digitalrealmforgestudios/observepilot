@@ -97,3 +97,46 @@ export async function apiText(path: string, query?: Query): Promise<string> {
   }
   return res.text();
 }
+
+/** POSTs JSON and reads a Server-Sent Events response (EventSource cannot
+ * POST). Each `data:` line is parsed as JSON and passed to onEvent. */
+export async function apiStream<E>(path: string, query: Query, body: unknown, onEvent: (e: E) => void, signal?: AbortSignal): Promise<void> {
+  const res = await authFetch(`/api/v1${path}${buildQuery(query)}`, {
+    method: "POST",
+    headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    let msg = res.statusText;
+    try {
+      const b = await res.json();
+      msg = b.message ?? msg;
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, "error", msg);
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("data: ")) {
+          try {
+            onEvent(JSON.parse(line.slice(6)) as E);
+          } catch {
+            /* ignore malformed */
+          }
+        }
+      }
+    }
+  }
+}

@@ -26,9 +26,11 @@ data:
   OBSERVEPILOT_API_INGEST_PUBLIC_URL: "https://ingest.observe.example.com"
   OBSERVEPILOT_API_INGEST_COLLECTOR_URL: "http://otel-collector:4318"
   OBSERVEPILOT_API_GRPC_PUBLIC_ADDRESS: "control.observe.example.com:443"
+  OBSERVEPILOT_API_INGEST_GRPC_PUBLIC_ADDRESS: "otlp.observe.example.com:443"
   OBSERVEPILOT_API_AUTH_ISSUER: "https://keycloak.observe.example.com/realms/observepilot"
   OBSERVEPILOT_API_TELEMETRY_VICTORIAMETRICS_URL: "http://victoriametrics:8428"
   OBSERVEPILOT_API_TELEMETRY_LOKI_URL: "http://loki-gateway:80"
+  OBSERVEPILOT_API_TELEMETRY_TEMPO_URL: "http://tempo:3200"
   OBSERVEPILOT_API_HTTP_CORS_ORIGINS: "https://dashboard.observe.example.com"
 ---
 apiVersion: apps/v1
@@ -57,6 +59,7 @@ spec:
           ports:
             - { name: http, containerPort: 8080 }
             - { name: ingest, containerPort: 4319 }
+            - { name: otlp-grpc, containerPort: 4317 }
             - { name: grpc, containerPort: 9090 }
           readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 20 }
@@ -75,6 +78,7 @@ spec:
   ports:
     - { name: http, port: 8080, targetPort: http }
     - { name: ingest, port: 4319, targetPort: ingest }
+    - { name: otlp-grpc, port: 4317, targetPort: otlp-grpc, appProtocol: kubernetes.io/h2c }
     - { name: grpc, port: 9090, targetPort: grpc, appProtocol: kubernetes.io/h2c }
 ---
 apiVersion: policy/v1

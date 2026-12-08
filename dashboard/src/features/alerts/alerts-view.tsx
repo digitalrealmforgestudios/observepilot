@@ -1,5 +1,7 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
+import { AnalyzeButton } from "@/features/assistant/assistant-panel";
 import { useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -32,7 +34,8 @@ interface Channel {
 const SEV_COLOR: Record<string, string> = { critical: SEMANTIC.crit, warning: SEMANTIC.warn, info: SEMANTIC.info };
 
 export function AlertsView() {
-  const [tab, setTab] = useState<Tab>("alerts");
+  const initialTab = useSearchParams().get("tab") as Tab | null;
+  const [tab, setTab] = useState<Tab>(initialTab ?? "alerts");
   const { refreshMs } = useTimeRange();
   const refetch = refreshMs || 30_000;
   const alerts = useApi<Alert[]>("/alerts", {}, { refetchInterval: refetch });
@@ -50,7 +53,7 @@ export function AlertsView() {
 
   return (
     <div>
-      <PageHeader icon={Bell} title="Alerts" description="Threshold rules evaluated against metrics, with silences, notification routing and full incident history." />
+      <PageHeader icon={Bell} title="Alerts" description="Threshold rules evaluated against metrics or logs, with silences, notification routing and full incident history." />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <StatPanel title="Firing" icon={BellRing} loading={alerts.isLoading} value={firing.length} unit="count" color={firing.length ? SEMANTIC.crit : SEMANTIC.ok} sub={firing.length ? "needs attention" : "all clear"} />
         <StatPanel title="Critical" loading={alerts.isLoading} value={bySev("critical")} unit="count" color={bySev("critical") ? SEMANTIC.crit : SEMANTIC.muted} sub="severity critical" />
@@ -202,6 +205,7 @@ function ActiveAlerts({ alerts, loading, error, incidents }: { alerts: Alert[]; 
                   value <span className="font-medium tabular-nums text-foreground">{Number(a.value).toPrecision(4)}</span> · since {timeAgo(a.starts_at)} ({new Date(a.starts_at).toLocaleString()})
                 </div>
               </div>
+              <AnalyzeButton target={{ kind: "alert", id: a.id, label: a.rule_name }} label="Analyze" />
               {!a.silenced && a.state === "firing" && (
                 <Button size="sm" variant="outline" onClick={() => silence.mutate(a.id)} disabled={silence.isPending}>
                   <BellOff className="h-3.5 w-3.5" /> Silence
@@ -223,7 +227,17 @@ const sevRank = (s: string) => ({ critical: 3, warning: 2, info: 1 })[s] ?? 0;
 function Rules({ rules, error }: { rules: AlertRule[]; error: unknown }) {
   const qc = useQueryClient();
   const { params, project, projects } = useScope();
-  const [form, setForm] = useState({ name: "", expr: "", operator: ">", threshold: "0.9", for: "5m", severity: "warning", description: "" });
+  const sp = useSearchParams();
+  const [form, setForm] = useState({
+    name: "",
+    source: sp.get("source") === "logs" ? "logs" : "metrics",
+    expr: sp.get("expr") ?? "",
+    operator: ">",
+    threshold: sp.get("source") === "logs" ? "0" : "0.9",
+    for: "5m",
+    severity: "warning",
+    description: "",
+  });
   const invalidate = () => qc.invalidateQueries({ queryKey: ["/alert-rules"] });
   const create = useMutation({
     mutationFn: () =>
@@ -246,9 +260,17 @@ function Rules({ rules, error }: { rules: AlertRule[]; error: unknown }) {
     onSuccess: invalidate,
   });
   const examples = [
-    { name: "HighCPU", expr: "avg by (host_name) (system_cpu_busy)", threshold: "0.9" },
-    { name: "DiskAlmostFull", expr: "max by (host_name, mountpoint) (system_filesystem_utilization)", threshold: "0.9" },
-    { name: "MemoryPressure", expr: "max by (host_name) (system_memory_utilization)", threshold: "0.9" },
+    { name: "HighCPU", source: "metrics", expr: "avg by (host_name) (system_cpu_busy)", threshold: "0.9" },
+    { name: "DiskAlmostFull", source: "metrics", expr: "max by (host_name, mountpoint) (system_filesystem_utilization)", threshold: "0.9" },
+    { name: "MemoryPressure", source: "metrics", expr: "max by (host_name) (system_memory_utilization)", threshold: "0.9" },
+    {
+      name: "ServiceErrorRate (APM)",
+      source: "metrics",
+      expr: 'sum by (service_name) (rate(apm_calls{status_code="STATUS_CODE_ERROR",span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[5m])) / sum by (service_name) (rate(apm_calls{span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"}[5m]))',
+      threshold: "0.05",
+    },
+    { name: "ErrorLogsSpike (logs)", source: "logs", expr: 'sum by (service_name) (count_over_time({observepilot_organization_id=~".+"} | detected_level=~"(?i)error|fatal" [5m]))', threshold: "50" },
+    { name: "OOMKilled (logs)", source: "logs", expr: 'sum by (host_name) (count_over_time({log_source="journald"} |~ "(?i)out of memory|oom-kill" [10m]))', threshold: "0" },
   ];
   const cols: ColumnDef<AlertRule, unknown>[] = [
     {
@@ -261,7 +283,18 @@ function Rules({ rules, error }: { rules: AlertRule[]; error: unknown }) {
         </div>
       ),
     },
-    { header: "Condition", accessorFn: (r) => `${r.expr} ${r.operator} ${r.threshold}`, cell: (c) => <code className="rounded bg-panel-2 px-1.5 py-0.5 font-mono text-[11px]">{String(c.getValue())}</code> },
+    {
+      header: "Condition",
+      accessorFn: (r) => `${r.expr} ${r.operator} ${r.threshold}`,
+      cell: (c) => (
+        <span className="flex items-center gap-1.5">
+          <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-medium uppercase", c.row.original.source === "logs" ? "bg-accent/15 text-accent" : "bg-primary/15 text-primary")}>
+            {c.row.original.source === "logs" ? "logs" : "metrics"}
+          </span>
+          <code className="rounded bg-panel-2 px-1.5 py-0.5 font-mono text-[11px]">{String(c.getValue())}</code>
+        </span>
+      ),
+    },
     { header: "For", accessorKey: "for" },
     { header: "Severity", accessorKey: "severity", cell: (c) => <StatusBadge status={String(c.getValue())} /> },
     {
@@ -297,8 +330,17 @@ function Rules({ rules, error }: { rules: AlertRule[]; error: unknown }) {
     <div className="space-y-3">
       <Panel title="New alert rule" icon={Plus}>
         <div className="grid gap-2 md:grid-cols-12">
-          <Input className="md:col-span-3" placeholder="Name (e.g. HighCPU)" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          <Input className="font-mono md:col-span-5" placeholder="MetricsQL expression" value={form.expr} onChange={(e) => setForm({ ...form, expr: e.target.value })} />
+          <Input className="md:col-span-2" placeholder="Name (e.g. HighCPU)" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          <Select className="md:col-span-1" value={form.source} onChange={(e) => setForm({ ...form, source: e.target.value })} aria-label="Source" title="Evaluate against metrics (MetricsQL) or logs (LogQL)">
+            <option value="metrics">Metrics</option>
+            <option value="logs">Logs</option>
+          </Select>
+          <Input
+            className="font-mono md:col-span-5"
+            placeholder={form.source === "logs" ? 'LogQL metric query, e.g. sum(count_over_time({service_name="api"} |= "error" [5m]))' : "MetricsQL expression"}
+            value={form.expr}
+            onChange={(e) => setForm({ ...form, expr: e.target.value })}
+          />
           <Select className="md:col-span-1" value={form.operator} onChange={(e) => setForm({ ...form, operator: e.target.value })} aria-label="Operator">
             {[">", ">=", "<", "<=", "==", "!="].map((o) => (
               <option key={o}>{o}</option>

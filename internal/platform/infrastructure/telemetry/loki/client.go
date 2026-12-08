@@ -121,6 +121,118 @@ func (c *Client) Query(ctx context.Context, scope port.Scope, logql string, star
 	return out, nil
 }
 
+// QueryMetricRange implements port.LogStore.
+func (c *Client) QueryMetricRange(ctx context.Context, scope port.Scope, logql string, start, end time.Time, step time.Duration) ([]contract.MetricSeries, error) {
+	v := url.Values{}
+	v.Set("query", logql)
+	v.Set("start", strconv.FormatInt(start.UnixNano(), 10))
+	v.Set("end", strconv.FormatInt(end.UnixNano(), 10))
+	if step > 0 {
+		v.Set("step", strconv.FormatFloat(step.Seconds(), 'f', -1, 64))
+	}
+	return c.metric(ctx, scope, "/loki/api/v1/query_range", v)
+}
+
+// QueryMetricInstant implements port.LogStore.
+func (c *Client) QueryMetricInstant(ctx context.Context, scope port.Scope, logql string, at time.Time) ([]contract.MetricSeries, error) {
+	v := url.Values{}
+	v.Set("query", logql)
+	v.Set("time", strconv.FormatInt(at.UnixNano(), 10))
+	return c.metric(ctx, scope, "/loki/api/v1/query", v)
+}
+
+func (c *Client) metric(ctx context.Context, scope port.Scope, path string, v url.Values) ([]contract.MetricSeries, error) {
+	if scope.OrganizationID == "" {
+		return nil, fmt.Errorf("%w: tenant scope required", domain.ErrForbidden)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path+"?"+v.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(TenantHeader, scope.OrganizationID)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: log storage (Loki) unreachable: %v", domain.ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if resp.StatusCode == http.StatusBadRequest {
+		return nil, fmt.Errorf("%w: %s", domain.ErrInvalid, strings.TrimSpace(string(body)))
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: loki returned %d: %s", domain.ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var lr struct {
+		Data struct {
+			ResultType string          `json:"resultType"`
+			Result     json.RawMessage `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &lr); err != nil {
+		return nil, err
+	}
+	return parseMetricResult(lr.Data.ResultType, lr.Data.Result)
+}
+
+func parseMetricResult(kind string, raw json.RawMessage) ([]contract.MetricSeries, error) {
+	pt := func(p []any) ([2]float64, bool) {
+		if len(p) < 2 {
+			return [2]float64{}, false
+		}
+		ts, ok1 := p[0].(float64)
+		vs, ok2 := p[1].(string)
+		if !ok1 || !ok2 {
+			return [2]float64{}, false
+		}
+		f, err := strconv.ParseFloat(vs, 64)
+		if err != nil {
+			return [2]float64{}, false
+		}
+		return [2]float64{ts, f}, true
+	}
+	switch kind {
+	case "matrix":
+		var rs []struct {
+			Metric map[string]string `json:"metric"`
+			Values [][]any           `json:"values"`
+		}
+		if err := json.Unmarshal(raw, &rs); err != nil {
+			return nil, err
+		}
+		out := make([]contract.MetricSeries, 0, len(rs))
+		for _, r := range rs {
+			s := contract.MetricSeries{Labels: r.Metric, Points: make([][2]float64, 0, len(r.Values))}
+			for _, p := range r.Values {
+				if v, ok := pt(p); ok {
+					s.Points = append(s.Points, v)
+				}
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	case "vector":
+		var rs []struct {
+			Metric map[string]string `json:"metric"`
+			Value  []any             `json:"value"`
+		}
+		if err := json.Unmarshal(raw, &rs); err != nil {
+			return nil, err
+		}
+		out := make([]contract.MetricSeries, 0, len(rs))
+		for _, r := range rs {
+			s := contract.MetricSeries{Labels: r.Metric}
+			if v, ok := pt(r.Value); ok {
+				s.Points = [][2]float64{v}
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	case "streams":
+		return nil, fmt.Errorf("%w: a metric query is required (e.g. sum(count_over_time({…}[5m])))", domain.ErrInvalid)
+	}
+	return nil, nil
+}
+
 // Ping implements port.LogStore.
 func (c *Client) Ping(ctx context.Context) error {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/ready", nil)

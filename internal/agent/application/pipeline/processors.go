@@ -3,6 +3,7 @@ package pipeline
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,12 +77,93 @@ func (f *FilterProcessor) ProcessLogs(ls []telemetry.LogRecord) []telemetry.LogR
 type RedactionProcessor struct {
 	mu       sync.RWMutex
 	rules    []redactRule
+	pii      []redactRule
 	Redacted atomic.Int64
 }
 
 type redactRule struct {
 	re   *regexp.Regexp
 	repl string
+	// fn, when set, decides per match (e.g. Luhn check for card numbers).
+	fn func(match string) string
+}
+
+// PII rule names accepted by pipeline.redact_pii.
+var piiRules = map[string]redactRule{
+	"email": {re: regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`), repl: "[EMAIL]"},
+	"credit_card": {re: regexp.MustCompile(`\b(?:\d[ -]?){12,18}\d\b`), fn: func(m string) string {
+		if luhn(m) {
+			return "[CARD]"
+		}
+		return m
+	}},
+	"jwt":   {re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b`), repl: "[JWT]"},
+	"ipv4":  {re: regexp.MustCompile(`\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b`), repl: "[IP]"},
+	"phone": {re: regexp.MustCompile(`(?:\+|\b00)[1-9]\d{0,2}[ .-]?(?:\(?\d{1,4}\)?[ .-]?){2,4}\d{2,4}\b`), repl: "[PHONE]"},
+	"iban":  {re: regexp.MustCompile(`\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b`), repl: "[IBAN]"},
+}
+
+// PIIRuleNames lists the built-in PII rules.
+func PIIRuleNames() []string {
+	out := make([]string, 0, len(piiRules))
+	for k := range piiRules {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// luhn validates a card number (digits with optional spaces / dashes).
+func luhn(s string) bool {
+	sum, n, double := 0, 0, false
+	for i := len(s) - 1; i >= 0; i-- {
+		c := s[i]
+		if c == ' ' || c == '-' {
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+		d := int(c - '0')
+		if double {
+			d *= 2
+			if d > 9 {
+				d -= 9
+			}
+		}
+		sum += d
+		n++
+		double = !double
+	}
+	return n >= 13 && n <= 19 && sum%10 == 0
+}
+
+// SetPII enables built-in PII redaction rules (email, credit_card, jwt,
+// ipv4, phone, iban). "all" enables every rule.
+func (r *RedactionProcessor) SetPII(names []string) error {
+	var rules []redactRule
+	for _, n := range names {
+		n = strings.ToLower(strings.TrimSpace(n))
+		if n == "" {
+			continue
+		}
+		if n == "all" {
+			rules = rules[:0]
+			for _, k := range PIIRuleNames() {
+				rules = append(rules, piiRules[k])
+			}
+			break
+		}
+		rule, ok := piiRules[n]
+		if !ok {
+			return fmt.Errorf("unknown PII rule %q (valid: %s, all)", n, strings.Join(PIIRuleNames(), ", "))
+		}
+		rules = append(rules, rule)
+	}
+	r.mu.Lock()
+	r.pii = rules
+	r.mu.Unlock()
+	return nil
 }
 
 // defaultRedactRules cover common credential formats. The replacement keeps
@@ -146,10 +228,20 @@ func (r *RedactionProcessor) Redact(s string) string {
 }
 
 func (r *RedactionProcessor) redact(s string) string {
-	for _, rule := range r.rules {
-		if rule.re.MatchString(s) {
-			r.Redacted.Add(1)
-			s = rule.re.ReplaceAllString(s, rule.repl)
+	for _, list := range [2][]redactRule{r.rules, r.pii} {
+		for _, rule := range list {
+			if !rule.re.MatchString(s) {
+				continue
+			}
+			before := s
+			if rule.fn != nil {
+				s = rule.re.ReplaceAllStringFunc(s, rule.fn)
+			} else {
+				s = rule.re.ReplaceAllString(s, rule.repl)
+			}
+			if s != before {
+				r.Redacted.Add(1)
+			}
 		}
 	}
 	return s

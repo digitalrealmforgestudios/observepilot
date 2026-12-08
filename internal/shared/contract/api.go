@@ -180,8 +180,9 @@ type AlertRule struct {
 	ProjectID   string            `json:"project_id"`
 	Name        string            `json:"name"`
 	Description string            `json:"description,omitempty"`
-	Expr        string            `json:"expr"`     // MetricsQL expression evaluated per series
-	Operator    string            `json:"operator"` // >, >=, <, <=, ==, !=
+	Source      string            `json:"source,omitempty"` // metrics (MetricsQL, default) or logs (LogQL metric query)
+	Expr        string            `json:"expr"`             // MetricsQL / LogQL expression evaluated per series
+	Operator    string            `json:"operator"`         // >, >=, <, <=, ==, !=
 	Threshold   float64           `json:"threshold"`
 	For         string            `json:"for"` // duration the condition must hold
 	Severity    string            `json:"severity"`

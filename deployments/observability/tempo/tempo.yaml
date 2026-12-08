@@ -1,20 +1,60 @@
-# Grafana Tempo (optional trace storage), multi-tenant.
+# Grafana Tempo — trace storage for ObservePilot APM, multi-tenant
+# (tenant = ObservePilot organization, X-Scope-OrgID set by the collector
+# and by the Platform API when querying).
 multitenancy_enabled: true
+
 server:
   http_listen_port: 3200
+  log_level: warn
+
 distributor:
   receivers:
     otlp:
       protocols:
         grpc:
           endpoint: 0.0.0.0:4317
+
+ingester:
+  max_block_duration: 5m          # cut blocks often: recent traces become searchable quickly
+
+query_frontend:
+  search:
+    duration_slo: 5s
+    throughput_bytes_slo: 1.073741824e+09
+  trace_by_id:
+    duration_slo: 5s
+
 storage:
   trace:
-    backend: local
+    backend: local                # use s3 (MinIO) in production, see below
     local:
       path: /var/tempo/traces
     wal:
       path: /var/tempo/wal
+    pool:
+      max_workers: 100
+      queue_depth: 10000
+
 compactor:
   compaction:
-    block_retention: 168h
+    block_retention: ${TEMPO_RETENTION:-168h}   # retention policy (7 days)
+
+overrides:
+  defaults:
+    ingestion:
+      rate_limit_bytes: 15000000
+      burst_size_bytes: 20000000
+      max_traces_per_user: 50000
+    global:
+      max_bytes_per_trace: 5000000
+
+# Production object storage example (MinIO / S3):
+# storage:
+#   trace:
+#     backend: s3
+#     s3:
+#       bucket: tempo
+#       endpoint: minio:9000
+#       access_key: ${MINIO_ACCESS_KEY}
+#       secret_key: ${MINIO_SECRET_KEY}
+#       insecure: true

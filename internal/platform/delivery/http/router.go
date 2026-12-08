@@ -74,6 +74,7 @@ func NewControlPlane(h *handler.Handler, log *zap.Logger, o Options) *echo.Echo 
 	ag.POST("/inventory", h.AgentInventory)
 	ag.POST("/credential/rotate", h.AgentRotate)
 	ag.GET("/upgrade", h.AgentUpgrade)
+	ag.POST("/security", h.AgentSecurity)
 
 	// Web terminal WebSocket: authenticated by a single-use ticket issued by
 	// POST /servers/:id/terminal/sessions (browsers cannot send headers).
@@ -131,6 +132,8 @@ func NewControlPlane(h *handler.Handler, log *zap.Logger, o Options) *echo.Echo 
 	u.GET("/metrics/top", h.TopMetrics)
 	u.GET("/logs", h.QueryLogs)
 	u.GET("/logs/stream", h.StreamLogs)
+	u.GET("/logs/patterns", h.LogPatterns)
+	u.POST("/logs/metrics", h.LogMetrics)
 
 	u.GET("/alerts", h.ListAlerts)
 	u.GET("/alerts/:id", h.GetAlert)
@@ -158,16 +161,75 @@ func NewControlPlane(h *handler.Handler, log *zap.Logger, o Options) *echo.Echo 
 	u.GET("/enrollment-tokens", h.ListEnrollmentTokens)
 	u.DELETE("/enrollment-tokens/:id", h.RevokeEnrollmentToken)
 
+	// APM / distributed tracing.
+	u.GET("/apm/endpoints", h.APMEndpoints)
+	u.GET("/apm/settings", h.APMSettings)
+	u.PUT("/apm/settings", h.PutAPMSettings)
+	u.GET("/apm/services", h.APMServices)
+	u.GET("/apm/services/:service/series", h.APMServiceSeries)
+	u.GET("/apm/services/:service/operations", h.APMOperations)
+	u.GET("/apm/services/:service/dependencies", h.APMDependencies)
+	u.GET("/apm/service-map", h.APMServiceMap)
+	u.GET("/apm/exceptions", h.APMExceptions)
+	u.POST("/apm/traces/search", h.SearchTraces)
+	u.GET("/apm/traces/:id", h.GetTrace)
+	u.GET("/apm/traces/:id/logs", h.TraceLogs)
+	u.GET("/apm/attributes", h.TraceAttributes)
+	u.GET("/apm/attributes/values", h.TraceAttributeValues)
+	// Custom dashboards, dashboard-as-code and saved queries.
+	u.GET("/dashboards", h.ListDashboards)
+	u.POST("/dashboards", h.CreateDashboard)
+	u.POST("/dashboards/apply", h.ApplyDashboard)
+	u.POST("/dashboards/import/grafana", h.ImportGrafana)
+	u.GET("/dashboards/:id", h.GetDashboard)
+	u.PUT("/dashboards/:id", h.UpdateDashboard)
+	u.DELETE("/dashboards/:id", h.DeleteDashboard)
+	u.GET("/dashboards/:id/export", h.ExportDashboard)
+	u.GET("/saved-queries", h.ListSavedQueries)
+	u.POST("/saved-queries", h.CreateSavedQuery)
+	u.PUT("/saved-queries/:id", h.UpdateSavedQuery)
+	u.DELETE("/saved-queries/:id", h.DeleteSavedQuery)
+	u.GET("/metrics/labels/:label/values", h.LabelValues)
+
+	// Security posture.
+	u.GET("/security/summary", h.SecuritySummary)
+	u.GET("/security/servers", h.SecurityServers)
+	u.GET("/security/servers/:id", h.SecurityServer)
+	u.GET("/security/findings", h.SecurityFindings)
+	u.GET("/security/vulnerabilities", h.SecurityVulnerabilities)
+
+	// FinOps: Kubernetes rightsizing, idle resources, node efficiency, costs.
+	u.GET("/finops/settings", h.FinOpsSettings)
+	u.PUT("/finops/settings", h.PutFinOpsSettings)
+	u.GET("/finops/summary", h.FinOpsSummary)
+	u.GET("/finops/rightsizing", h.FinOpsRightsizing)
+	u.GET("/finops/idle", h.FinOpsIdle)
+	u.GET("/finops/nodes", h.FinOpsNodes)
+	u.GET("/finops/costs", h.FinOpsCosts)
+
+	// AI assistant (read-only tools in the caller's scope).
+	u.GET("/assistant/status", h.AssistantStatus)
+	u.POST("/assistant/chat", h.AssistantChat)
+
+	u.GET("/ingest-keys", h.ListIngestKeys)
+	u.POST("/ingest-keys", h.CreateIngestKey)
+	u.DELETE("/ingest-keys/:id", h.RevokeIngestKey)
+
 	u.GET("/audit", h.AuditLog)
 	u.GET("/diagnose/server/:id", h.Diagnose)
 	return e
 }
 
-// NewDataPlane builds the OTLP ingestion gateway (agents only).
-func NewDataPlane(h *handler.Handler, log *zap.Logger) *echo.Echo {
+// NewDataPlane builds the OTLP ingestion gateway (agents, and applications
+// with a project ingestion key).
+func NewDataPlane(h *handler.Handler, log *zap.Logger, corsOrigins []string) *echo.Echo {
 	e := base(log)
+	if len(corsOrigins) > 0 { // browser instrumentation (OTel web SDK) with an ingestion key
+		e.Use(echomw.CORSWithConfig(echomw.CORSConfig{AllowOrigins: corsOrigins, AllowMethods: []string{http.MethodPost, http.MethodOptions},
+			AllowHeaders: []string{echo.HeaderAuthorization, echo.HeaderContentType, echo.HeaderContentEncoding, mw.IngestKeyHeader}}))
+	}
 	e.GET("/healthz", h.Healthz)
-	auth := mw.Agent(h.Agents)
+	auth := mw.Ingest(h.Agents, h.Ingest.Keys())
 	for _, prefix := range []string{"", "/otlp"} {
 		g := e.Group(prefix+"/v1", auth)
 		g.POST("/metrics", h.OTLP("metrics"))

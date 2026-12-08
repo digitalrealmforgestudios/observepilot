@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   ArrowLeft,
@@ -25,6 +25,7 @@ import {
   ScrollText,
   Settings2,
   ShipWheel,
+  ShieldCheck,
 } from "lucide-react";
 import { useApi } from "@/hooks/use-api";
 import { useMetricQuery } from "@/hooks/use-metric-query";
@@ -36,6 +37,7 @@ import { MetricPanel, MetricStat, Panel, StatPanel } from "@/components/panels/p
 import { BarGauge, Donut } from "@/components/charts/viz";
 import { SEMANTIC } from "@/components/charts/echarts";
 import { Badge, DefinitionList, EmptyState, ErrorBox, Skeleton, Tabs } from "@/components/ui";
+import { ServerSecurity } from "@/features/security/security-view";
 import { AgentPanel } from "@/features/agents/agent-panel";
 import { FilesystemPanel, HostDashboard, TopList } from "./host-dashboard";
 import { ServerLogs } from "./server-logs";
@@ -51,12 +53,16 @@ import type { Alert, FirewallStatus, Page, Resource, Server } from "@/types/api"
 
 export { AgentPanel };
 
-type Tab = "overview" | "processes" | "services" | "ports" | "disks" | "network" | "apps" | "docker" | "kubernetes" | "logs" | "alerts" | "agent";
+type Tab = "overview" | "processes" | "services" | "ports" | "disks" | "network" | "apps" | "docker" | "kubernetes" | "logs" | "alerts" | "security" | "agent";
 
 const T = { warn: 0.75, crit: 0.9 };
 
 export function ServerDetail({ id }: { id: string }) {
   const [tab, setTab] = useState<Tab>("overview");
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t) setTab(t as Tab);
+  }, []);
   const { refreshMs } = useTimeRange();
   const srv = useApi<Server>(`/servers/${id}`, {}, { refetchInterval: refreshMs || false });
   const res = useApi<Page<Resource>>(`/servers/${id}/resources`, { limit: 5000 }, { refetchInterval: 60_000 });
@@ -80,6 +86,7 @@ export function ServerDetail({ id }: { id: string }) {
     { id: "kubernetes", label: "Kubernetes", count: count("k8s_pod", "k8s_node"), icon: ShipWheel },
     { id: "logs", label: "Logs", icon: ScrollText },
     { id: "alerts", label: "Alerts", icon: Bell },
+    { id: "security", label: "Security", icon: ShieldCheck },
     { id: "agent", label: "Agent", icon: Bot },
   ];
 
@@ -106,6 +113,7 @@ export function ServerDetail({ id }: { id: string }) {
         {tab === "kubernetes" && s && <KubernetesSection server={s} byType={byType} />}
         {tab === "logs" && s && <ServerLogs server={s} resources={res.data?.items ?? []} />}
         {tab === "alerts" && s && <ServerAlerts hostname={s.hostname} />}
+        {tab === "security" && <ServerSecurity serverId={id} />}
         {tab === "agent" && (s?.agent_id ? <AgentPanel agentId={s.agent_id} serverId={id} /> : <EmptyState title="No agent linked to this server" />)}
       </div>
     </div>

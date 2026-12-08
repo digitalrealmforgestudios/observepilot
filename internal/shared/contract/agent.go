@@ -133,7 +133,10 @@ type RemoteConfig struct {
 	Collectors     map[string]CollectorOverride `json:"collectors,omitempty"`
 	ExcludeMetrics []string                     `json:"exclude_metrics,omitempty"`
 	RedactPatterns []string                     `json:"redact_patterns,omitempty"`
-	UpdatedAt      time.Time                    `json:"updated_at"`
+	// RedactPII enables built-in PII rules on log bodies and attributes:
+	// email, credit_card, jwt, ipv4, phone, iban, all.
+	RedactPII []string  `json:"redact_pii,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // RotateCredentialResponse returns a fresh agent credential.

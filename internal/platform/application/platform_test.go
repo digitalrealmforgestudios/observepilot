@@ -291,6 +291,9 @@ func (f *fakeMetrics) QueryInstant(_ context.Context, s port.Scope, _ string, at
 	return []contract.MetricSeries{{Labels: map[string]string{"host_name": "web1"}, Points: [][2]float64{{float64(at.Unix()), f.value}}}}, nil
 }
 func (f *fakeMetrics) Ping(context.Context) error { return nil }
+func (f *fakeMetrics) LabelValues(context.Context, port.Scope, string, []string, time.Time, time.Time) ([]string, error) {
+	return nil, nil
+}
 
 type fakeNotifier struct {
 	mu   sync.Mutex

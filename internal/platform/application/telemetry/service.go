@@ -75,6 +75,22 @@ func (s *Service) Instant(ctx context.Context, scope port.Scope, query string) (
 	return s.metrics.QueryInstant(ctx, scope, query, s.now())
 }
 
+var labelNameRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+// LabelValues lists the values of a metric label (dashboard variables).
+func (s *Service) LabelValues(ctx context.Context, scope port.Scope, label string, match []string, start, end time.Time) ([]string, error) {
+	if _, err := auth.Require(ctx, scope.OrganizationID, organization.PermRead); err != nil {
+		return nil, err
+	}
+	if !labelNameRe.MatchString(label) {
+		return nil, fmt.Errorf("%w: invalid label name", domain.ErrInvalid)
+	}
+	if len(match) > 10 {
+		return nil, fmt.Errorf("%w: too many selectors", domain.ErrInvalid)
+	}
+	return s.metrics.LabelValues(ctx, scope, label, match, start, end)
+}
+
 // autoStep targets ~300 points per series.
 func autoStep(start, end time.Time) time.Duration {
 	step := end.Sub(start) / 300

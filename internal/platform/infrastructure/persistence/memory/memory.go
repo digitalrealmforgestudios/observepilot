@@ -56,6 +56,7 @@ func New() port.Store {
 		Orgs: (*orgRepo)(db), Projects: (*projectRepo)(db), Users: (*userRepo)(db), Tokens: (*tokenRepo)(db), Agents: (*agentRepo)(db),
 		Servers: (*serverRepo)(db), Resources: (*resourceRepo)(db), Configs: (*configRepo)(db), Releases: (*releaseRepo)(db),
 		Alerts: (*alertRepo)(db), Audit: (*auditRepo)(db), Terminal: NewTerminalRepo(),
+		IngestKeys: NewIngestKeyRepo(), Settings: NewSettingsRepo(), Dashboards: NewDashboardRepo(), Security: NewSecurityRepo(),
 		Ping: func(context.Context) error { return nil }, Close: func() error { return nil },
 	}
 }

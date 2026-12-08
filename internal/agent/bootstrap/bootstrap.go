@@ -33,6 +33,7 @@ import (
 	k8scol "github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/collector/kubernetes"
 	netcol "github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/collector/network"
 	proccol "github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/collector/process"
+	seccol "github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/collector/security"
 	svccol "github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/collector/systemd"
 	infracontrol "github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/control"
 	containerddisc "github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/discovery/containerd"
@@ -48,6 +49,7 @@ import (
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/exporter"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/logging"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/otel"
+	otlpreceiver "github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/receiver/otlp"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/system"
 	infratasks "github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/tasks"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/infrastructure/upgrade"
@@ -60,6 +62,7 @@ import (
 type Agent struct {
 	Runtime  *agentruntime.Runtime
 	Health   *health.Server
+	Receiver *otlpreceiver.Receiver
 	Host     resource.HostInfo
 	Identity *appcontrol.Identity
 	Manager  *discovery.Manager
@@ -72,7 +75,15 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.Health != nil {
 		a.Health.Start()
 	}
+	if a.Receiver != nil {
+		a.Receiver.Start()
+	}
 	err := a.Runtime.Run(ctx)
+	if a.Receiver != nil {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = a.Receiver.Stop(sctx)
+		cancel()
+	}
 	if a.Health != nil {
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = a.Health.Stop(sctx)
@@ -156,12 +167,34 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ag
 	if err != nil {
 		return nil, err
 	}
+	if err := redact.SetPII(cfg.Pipeline.RedactPII); err != nil {
+		return nil, fmt.Errorf("pipeline.redact_pii: %w", err)
+	}
 	guard := &pipeline.CardinalityGuard{MaxPoints: cfg.Pipeline.MaxPointsPerName}
 	processors := []pipeline.Processor{&pipeline.NormalizeProcessor{MaxValueLen: cfg.Pipeline.MaxAttrValueLen}, filter, redact, guard}
 	pipe := pipeline.New(log.Named("pipeline"), pipeline.Options{
 		BatchSize: cfg.Pipeline.BatchSize, FlushInterval: cfg.Pipeline.FlushInterval, MaxMemoryItems: cfg.Pipeline.MaxMemoryItems,
 		ExportTimeout: cfg.Pipeline.ExportTimeout, MaxBackoff: cfg.Pipeline.MaxBackoff,
 	}, enricher, processors, &otel.Encoder{Version: version}, queue, exp)
+
+	// Local OTLP receiver for instrumented applications (APM).
+	if rc := cfg.Receivers.OTLP; rc.Enabled && (rc.GRPCListen != "" || rc.HTTPListen != "") {
+		a.Receiver = otlpreceiver.New(log.Named("otlp-receiver"), otlpreceiver.Options{
+			GRPCListen: rc.GRPCListen, HTTPListen: rc.HTTPListen, AuthToken: rc.AuthToken, MaxRequestBytes: rc.MaxRequestBytes,
+			CORSOrigins: rc.CORSOrigins, Redact: redact.Redact,
+			Resource: func() map[string]string {
+				out := map[string]string{}
+				for k, v := range enricher.Attributes() {
+					switch {
+					case k == pipeline.AttrHostID, k == pipeline.AttrHostName, k == pipeline.AttrHostArch, k == pipeline.AttrOSType,
+						k == pipeline.AttrOSVersion, k == pipeline.AttrEnvironment, k == pipeline.AttrRegion, strings.HasPrefix(k, "observepilot.label."):
+						out[k] = v
+					}
+				}
+				return out
+			},
+		}, pipe)
+	}
 
 	// --- Control plane ------------------------------------------------------
 	client := infracontrol.NewHTTPClient(cfg.Platform.URL, httpClient, userAgent)
@@ -235,6 +268,22 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ag
 		w.metric(proccol.New(pipe, scanner, hostID, cfg.Collectors.Process.TopN, cfg.Collectors.Process.Include, cfg.Collectors.Process.Exclude),
 			configuration.ModuleConfig{Enabled: cfg.Collectors.Process.Enabled, Interval: cfg.Collectors.Process.Interval})
 		w.metric(svccol.New(pipe, lister), cfg.Collectors.Service)
+
+		// Security posture (Linux): checks, updates, SSH logins, exposed
+		// ports and image vulnerabilities; the report goes to the platform.
+		if sc := cfg.Collectors.Security; seccol.Supported() && sc.Enabled.Enabled() {
+			publish := func(ctx context.Context, r contract.SecurityReport) error {
+				creds, ok := identity.Current()
+				if !ok {
+					return nil // not enrolled yet: next run
+				}
+				return client.PublishSecurity(ctx, creds, r)
+			}
+			w.metric(seccol.New(log.Named("security"), pipe, publish, seccol.Options{
+				FailedLoginWindow: sc.FailedLoginWindow, BruteForceLimit: sc.BruteForceLimit, Trivy: sc.Trivy.Enabled(), TrivyPath: sc.TrivyPath,
+				DockerSocket: dockerSocketPath(cfg.Collectors.Docker.Endpoint), MaxImagesPerRun: sc.MaxImagesPerRun, ScanInterval: sc.ScanInterval,
+			}), configuration.ModuleConfig{Enabled: sc.Enabled, Interval: sc.Interval})
+		}
 	}
 
 	// --- Docker ---------------------------------------------------------------
@@ -347,6 +396,9 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ag
 		if err := redact.Update(append(append([]string{}, cfg.Pipeline.RedactPatterns...), rc.RedactPatterns...)); err != nil {
 			return err
 		}
+		if err := redact.SetPII(append(append([]string{}, cfg.Pipeline.RedactPII...), rc.RedactPII...)); err != nil {
+			return err
+		}
 		upd := map[string]string{}
 		if rc.Environment != "" {
 			upd[pipeline.AttrEnvironment] = rc.Environment
@@ -417,6 +469,14 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ag
 	log.Info("agent wired", zap.String("host_id", hostID), zap.String("hostname", hostInfo.Hostname), zap.String("os", goruntime.GOOS),
 		zap.Strings("collectors", sched.Names()))
 	return a, nil
+}
+
+// dockerSocketPath extracts the unix socket path of a Docker endpoint.
+func dockerSocketPath(endpoint string) string {
+	if strings.HasPrefix(endpoint, "unix://") {
+		return strings.TrimPrefix(endpoint, "unix://")
+	}
+	return ""
 }
 
 // wiring collects registrations and remembers base settings for remote overrides.
