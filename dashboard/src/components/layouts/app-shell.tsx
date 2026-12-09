@@ -121,6 +121,17 @@ function Shell({ children }: { children: React.ReactNode }) {
   }, []);
   useEffect(() => setMobileOpen(false), [path]);
 
+  // The terminal dock is rendered by TerminalDockProvider, outside this shell's
+  // DOM subtree, so the sidebar width is published on <html> for it to inherit.
+  const sidebarWidth = collapsed ? "60px" : "240px";
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--sidebar-w", sidebarWidth);
+    return () => {
+      root.style.removeProperty("--sidebar-w");
+    };
+  }, [sidebarWidth]);
+
   const toggle = () =>
     setCollapsed((c) => {
       try {
@@ -132,7 +143,7 @@ function Shell({ children }: { children: React.ReactNode }) {
     });
 
   return (
-    <div className="flex min-h-screen bg-background" style={{ "--sidebar-w": collapsed ? "60px" : "240px" } as React.CSSProperties}>
+    <div className="flex min-h-screen bg-background" style={{ "--sidebar-w": sidebarWidth } as React.CSSProperties}>
       <aside
         className={cn(
           "sticky top-0 hidden h-screen shrink-0 flex-col border-r border-white/5 bg-sidebar text-sidebar-foreground transition-[width] duration-200 md:flex",

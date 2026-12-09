@@ -328,7 +328,9 @@ function Dock({
         aria-label="Terminal"
         className={cn(
           "fixed z-40 flex flex-col border-t border-white/10 bg-[#0b0e14] text-[#d8dee9] shadow-[0_-8px_24px_rgba(0,0,0,0.25)]",
-          maximized ? "inset-0 z-[55] border-t-0" : "bottom-0 left-0 right-0 transition-[left] duration-200 md:left-[var(--sidebar-w,0px)]",
+          // Always confined to the content area right of the sidebar, also when maximized.
+          "left-0 right-0 bottom-0 transition-[left] duration-200 md:left-[var(--sidebar-w,0px)]",
+          maximized && "top-0 z-[55] border-t-0 md:border-l md:border-white/10",
         )}
       >
         {/* Resize handle (top edge) */}
