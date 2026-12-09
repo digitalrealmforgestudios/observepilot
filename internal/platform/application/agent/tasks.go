@@ -75,9 +75,48 @@ func (t *TaskService) RunOnServer(ctx context.Context, serverID string, req cont
 	return t.run(ctx, a, req)
 }
 
-// RunOnCluster runs a Kubernetes task on a cluster collector of the project.
-// agentID selects a specific collector; otherwise the first online one is used.
-func (t *TaskService) RunOnCluster(ctx context.Context, orgID, projectID, agentID string, req contract.TaskRequest) (json.RawMessage, error) {
+// K8sAgent is an agent that serves Kubernetes tasks: a host agent with
+// Kubernetes credentials (single-agent mode) or an in-cluster collector.
+type K8sAgent struct {
+	Agent       agent.Agent
+	ClusterName string
+	ClusterUID  string
+	Actions     bool // Kubernetes write actions enabled in its local agent.yaml
+}
+
+// k8sAgent reports whether a serves Kubernetes tasks, from the
+// kubernetes_api capability of its last heartbeat. Cluster collectors that
+// predate the capability are still recognized by their mode.
+func k8sAgent(a agent.Agent) (K8sAgent, bool) {
+	if a.RevokedAt != nil {
+		return K8sAgent{}, false
+	}
+	info := K8sAgent{Agent: a}
+	if len(a.StatusJSON) > 0 {
+		var hb contract.HeartbeatRequest
+		if json.Unmarshal(a.StatusJSON, &hb) == nil {
+			for _, c := range hb.Capabilities {
+				if c.Name == contract.CapabilityK8sAPI && c.Status == contract.CapabilitySupported {
+					info.ClusterName, info.ClusterUID = c.Attributes["cluster_name"], c.Attributes["cluster_uid"]
+					info.Actions = c.Attributes["actions"] == "true"
+					return info, true
+				}
+			}
+		}
+	}
+	return info, a.Mode == contract.AgentModeCluster
+}
+
+// matchesCluster reports whether the agent serves the cluster given by name or UID.
+func (k K8sAgent) matchesCluster(cluster string) bool {
+	return cluster == "" || cluster == k.ClusterName || (k.ClusterUID != "" && cluster == k.ClusterUID)
+}
+
+// RunOnCluster runs a Kubernetes task on an agent connected to the
+// Kubernetes API. agentID selects a specific agent; otherwise an online agent
+// of the cluster (name or UID, any cluster when empty) is chosen, preferring
+// one with write actions enabled for write tasks.
+func (t *TaskService) RunOnCluster(ctx context.Context, orgID, projectID, agentID, cluster string, req contract.TaskRequest) (json.RawMessage, error) {
 	if _, err := auth.Require(ctx, orgID, organization.PermRead); err != nil {
 		return nil, err
 	}
@@ -91,21 +130,33 @@ func (t *TaskService) RunOnCluster(ctx context.Context, orgID, projectID, agentI
 		}
 		return t.run(ctx, a, req)
 	}
-	agents, err := t.store.Agents.List(ctx, orgID, projectID)
+	agents, err := t.K8sAgents(ctx, orgID, projectID)
 	if err != nil {
 		return nil, err
 	}
 	now := t.now()
-	for _, a := range agents {
-		if a.Mode == contract.AgentModeCluster && a.Status(now) == agent.StatusOnline {
-			return t.run(ctx, a, req)
+	var pick *K8sAgent
+	for i := range agents {
+		k := agents[i]
+		if !k.matchesCluster(cluster) || k.Agent.Status(now) != agent.StatusOnline {
+			continue
+		}
+		if pick == nil || (contract.IsWriteTask(req.Kind) && k.Actions && !pick.Actions) {
+			pick = &agents[i]
 		}
 	}
-	return nil, fmt.Errorf("%w: no online Kubernetes cluster collector (deploy deployments/kubernetes/agent)", domain.ErrUnavailable)
+	if pick != nil {
+		return t.run(ctx, pick.Agent, req)
+	}
+	where := ""
+	if cluster != "" {
+		where = " for cluster " + cluster
+	}
+	return nil, fmt.Errorf("%w: no online agent connected to the Kubernetes API%s (install the host agent with OBSERVEPILOT_PROFILES=kubernetes, or deploy deployments/kubernetes/agent)", domain.ErrUnavailable, where)
 }
 
-// ClusterCollectors lists the cluster collector agents of a project.
-func (t *TaskService) ClusterCollectors(ctx context.Context, orgID, projectID string) ([]agent.Agent, error) {
+// K8sAgents lists the agents of a project that serve Kubernetes tasks.
+func (t *TaskService) K8sAgents(ctx context.Context, orgID, projectID string) ([]K8sAgent, error) {
 	if _, err := auth.Require(ctx, orgID, organization.PermRead); err != nil {
 		return nil, err
 	}
@@ -113,10 +164,10 @@ func (t *TaskService) ClusterCollectors(ctx context.Context, orgID, projectID st
 	if err != nil {
 		return nil, err
 	}
-	out := agents[:0]
+	var out []K8sAgent
 	for _, a := range agents {
-		if a.Mode == contract.AgentModeCluster && a.RevokedAt == nil {
-			out = append(out, a)
+		if k, ok := k8sAgent(a); ok {
+			out = append(out, k)
 		}
 	}
 	return out, nil

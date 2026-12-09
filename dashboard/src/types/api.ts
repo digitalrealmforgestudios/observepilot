@@ -298,12 +298,56 @@ export interface DockerInspectResult {
 
 export interface K8sObjectSummary {
   kind: string;
+  api_version?: string;
   namespace?: string;
   name: string;
   created?: string;
   status?: string;
   keys?: number;
   node?: string;
+  /** "2/3" — pod containers or workload replicas. */
+  ready?: string;
+  restarts?: number;
+  /** Controller "Kind/name". */
+  owner?: string;
+  labels?: Record<string, string>;
+  /** Kind-specific columns (service ports, node roles, images, …). */
+  extra?: Record<string, string>;
+}
+
+export type K8sCategory = "workloads" | "network" | "config" | "storage" | "access" | "cluster" | "custom";
+
+export interface K8sResourceType {
+  /** Value passed as `kind` to k8s.* tasks. */
+  id: string;
+  group?: string;
+  version: string;
+  kind: string;
+  resource: string;
+  namespaced: boolean;
+  verbs: string[];
+  short_names?: string[];
+  category: K8sCategory | string;
+}
+
+export interface K8sLogs {
+  namespace: string;
+  pod: string;
+  container: string;
+  /** Init containers are prefixed with "init:". */
+  containers: string[];
+  previous: boolean;
+  text: string;
+  truncated: boolean;
+}
+
+export interface K8sNodeResult {
+  name: string;
+  op: string;
+  message: string;
+  evicted?: string[];
+  skipped?: string[];
+  failed?: string[];
 }
 
 export interface K8sObject {
@@ -321,9 +365,15 @@ export interface K8sApplyResult {
   dry_run: boolean;
 }
 
+/** An agent connected to the Kubernetes API (host agent or cluster collector). */
 export interface ClusterCollector {
   agent_id: string;
   hostname: string;
   status: string;
   version: string;
+  mode?: "host" | "cluster" | "node" | string;
+  cluster_name?: string;
+  cluster_uid?: string;
+  /** Kubernetes write actions enabled on this agent. */
+  actions?: boolean;
 }

@@ -389,7 +389,15 @@ Configuration: `C:\ProgramData\ObservePilot\agent.yaml`.
 
 #### 3.5 Kubernetes
 
-Node agent DaemonSet (with the OTLP receiver on host ports 4317/4318) + cluster collector Deployment with
+**Single agent (recommended for k3s / small clusters):** run the Linux installer from step 3.2 on a
+cluster node. It detects Kubernetes (k3s, RKE2, MicroK8s, kubeadm), creates a dedicated read-only
+ServiceAccount (no cluster-admin, no Secrets) and its kubeconfig, and the one agent then covers the
+whole cluster: inventory, state metrics, events, pod / container CPU and memory from the local
+kubelet, pod logs and the dashboard's resource browser (YAML, logs). Add `OBSERVEPILOT_K8S_ACTIONS=1`
+to allow create / edit / apply / delete / scale / restart / evict / drain from the dashboard
+(audited) — see [capability profiles](docs/agent/capability-profiles.md).
+
+**Multi-node alternative:** node agent DaemonSet (with the OTLP receiver on host ports 4317/4318) + cluster collector Deployment with
 read-only RBAC:
 
 ```bash

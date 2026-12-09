@@ -363,7 +363,7 @@ func (r *Runtime) Status() contract.HeartbeatRequest {
 	}
 	var caps []contract.Capability
 	for _, c := range r.CapabilityList(ctx) {
-		caps = append(caps, contract.Capability{Name: c.Name, Status: c.Status, Detail: c.Detail})
+		caps = append(caps, contract.Capability{Name: c.Name, Status: c.Status, Detail: c.Detail, Attributes: c.Attributes})
 	}
 	return contract.HeartbeatRequest{
 		AgentVersion: r.c.Version, Mode: r.c.Mode, Hostname: r.c.Hostname, ConfigVersion: r.c.RemoteConfig.Version(),

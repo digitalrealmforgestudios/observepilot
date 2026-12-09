@@ -121,3 +121,66 @@ func TestDeliverIgnoresForgedAgent(t *testing.T) {
 	default:
 	}
 }
+
+func k8sHeartbeat(t *testing.T, cluster, uid string, actions bool) []byte {
+	t.Helper()
+	act := "false"
+	if actions {
+		act = "true"
+	}
+	b, err := json.Marshal(contract.HeartbeatRequest{Capabilities: []contract.Capability{{
+		Name: contract.CapabilityK8sAPI, Status: contract.CapabilitySupported,
+		Attributes: map[string]string{"cluster_name": cluster, "cluster_uid": uid, "actions": act},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestRunOnClusterUsesHostAgentsWithKubernetesCapability(t *testing.T) {
+	ctx, svc, bus, store := setup(t, organization.RoleAdmin, true)
+	now := time.Now()
+	// agt_1 (host, from setup) has no Kubernetes capability; agt_k8s and agt_rw do.
+	_ = store.Agents.Create(ctx, agent.Agent{ID: "agt_k8s", OrganizationID: "org_1", ProjectID: "prj_1", Hostname: "gravitas", Mode: contract.AgentModeHost, LastHeartbeat: &now, StatusJSON: k8sHeartbeat(t, "gravitas", "uid-1", false), CreatedAt: now})
+	_ = store.Agents.Create(ctx, agent.Agent{ID: "agt_rw", OrganizationID: "org_1", ProjectID: "prj_1", Hostname: "gravitas-2", Mode: contract.AgentModeHost, LastHeartbeat: &now, StatusJSON: k8sHeartbeat(t, "gravitas", "uid-1", true), CreatedAt: now})
+	_ = store.Agents.Create(ctx, agent.Agent{ID: "agt_other", OrganizationID: "org_1", ProjectID: "prj_1", Hostname: "prod-1", Mode: contract.AgentModeHost, LastHeartbeat: &now, StatusJSON: k8sHeartbeat(t, "prod", "uid-2", true), CreatedAt: now})
+
+	got := make(chan string, 4)
+	ch, err := bus.Subscribe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for cmd := range ch {
+			switch cmd.Type {
+			case CommandTask:
+				got <- cmd.AgentID
+				_ = bus.Publish(ctx, port.AgentCommand{AgentID: cmd.AgentID, Type: CommandTaskResult, TaskID: cmd.TaskID, Result: &contract.AgentTaskResult{Data: json.RawMessage(`{}`)}})
+			case CommandTaskResult:
+				svc.Deliver(cmd.AgentID, cmd.TaskID, *cmd.Result)
+			}
+		}
+	}()
+
+	agents, err := svc.K8sAgents(ctx, "org_1", "prj_1")
+	if err != nil || len(agents) != 3 {
+		t.Fatalf("K8sAgents = %d, %v", len(agents), err)
+	}
+	if _, err := svc.RunOnCluster(ctx, "org_1", "prj_1", "", "uid-2", contract.TaskRequest{Kind: contract.TaskK8sList}); err != nil {
+		t.Fatal(err)
+	}
+	if id := <-got; id != "agt_other" {
+		t.Fatalf("cluster by uid routed to %s", id)
+	}
+	// Write tasks prefer the agent of the cluster with actions enabled.
+	if _, err := svc.RunOnCluster(ctx, "org_1", "prj_1", "", "gravitas", contract.TaskRequest{Kind: contract.TaskK8sScale, Params: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if id := <-got; id != "agt_rw" {
+		t.Fatalf("write task routed to %s", id)
+	}
+	if _, err := svc.RunOnCluster(ctx, "org_1", "prj_1", "", "staging", contract.TaskRequest{Kind: contract.TaskK8sList}); !errors.Is(err, domain.ErrUnavailable) {
+		t.Fatalf("unknown cluster: %v", err)
+	}
+}

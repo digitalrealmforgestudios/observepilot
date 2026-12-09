@@ -11,8 +11,12 @@ export function runServerTask<T>(serverId: string, kind: string, params: unknown
   return api<T>(`/servers/${serverId}/tasks`, { method: "POST", query, body: { kind, params } });
 }
 
-export function runClusterTask<T>(kind: string, params: unknown, query: Record<string, string | undefined>, agentId?: string) {
-  return api<T>("/kubernetes/tasks", { method: "POST", query: { ...query, agent_id: agentId }, body: { kind, params } });
+/**
+ * Runs a Kubernetes task. agentId selects one agent; otherwise `cluster`
+ * (name or UID) picks an online agent connected to that cluster.
+ */
+export function runClusterTask<T>(kind: string, params: unknown, query: Record<string, string | undefined>, agentId?: string, cluster?: string) {
+  return api<T>("/kubernetes/tasks", { method: "POST", query: { ...query, agent_id: agentId, cluster: agentId ? undefined : cluster }, body: { kind, params } });
 }
 
 /** Read task on a server's agent. */
@@ -28,15 +32,20 @@ export function useServerTask<T>(serverId: string | undefined, kind: string, par
   });
 }
 
-/** Read task on a Kubernetes cluster collector. */
-export function useClusterTask<T>(kind: string, params: unknown = {}, opts: { enabled?: boolean; agentId?: string } = {}) {
+/** Read task on an agent connected to the Kubernetes API. */
+export function useClusterTask<T>(
+  kind: string,
+  params: unknown = {},
+  opts: { enabled?: boolean; agentId?: string; cluster?: string; refetchInterval?: number | false; staleTime?: number } = {},
+) {
   const { params: scope } = useScope();
   return useQuery({
-    queryKey: ["k8s-task", opts.agentId ?? "", kind, params],
-    queryFn: () => runClusterTask<T>(kind, params, scope, opts.agentId),
+    queryKey: ["k8s-task", opts.agentId ?? "", opts.cluster ?? "", kind, params],
+    queryFn: () => runClusterTask<T>(kind, params, scope, opts.agentId, opts.cluster),
     enabled: !!scope.org && (opts.enabled ?? true),
+    refetchInterval: opts.refetchInterval,
     retry: false,
-    staleTime: 15_000,
+    staleTime: opts.staleTime ?? 15_000,
   });
 }
 
@@ -50,13 +59,18 @@ export function useServerAction<T>(serverId: string | undefined) {
   });
 }
 
-/** Write task on a cluster collector. */
-export function useClusterAction<T>(agentId?: string) {
+/** Write task on an agent connected to the Kubernetes API; refreshes Kubernetes views on success. */
+export function useClusterAction<T>(agentId?: string, cluster?: string) {
   const { params: scope } = useScope();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ kind, params }: { kind: string; params: unknown }) => runClusterTask<T>(kind, params, scope, agentId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["k8s-task"] }),
+    mutationFn: ({ kind, params }: { kind: string; params: unknown }) => runClusterTask<T>(kind, params, scope, agentId, cluster),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["k8s-task"] });
+      qc.invalidateQueries({ queryKey: ["/kubernetes/pods"] });
+      qc.invalidateQueries({ queryKey: ["/kubernetes/workloads"] });
+      qc.invalidateQueries({ queryKey: ["/kubernetes/nodes"] });
+    },
   });
 }
 

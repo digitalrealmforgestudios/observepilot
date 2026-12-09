@@ -1,24 +1,16 @@
 package tasks
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"sort"
 	"strings"
-	"time"
 
-	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
-	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
@@ -34,32 +26,59 @@ import (
 // FieldManager identifies ObservePilot in server-side apply.
 const FieldManager = "observepilot"
 
-// kinds the dashboard can browse (Secrets are deliberately absent).
-var kinds = map[string]schema.GroupVersionResource{
-	"pod":                     {Version: "v1", Resource: "pods"},
-	"service":                 {Version: "v1", Resource: "services"},
-	"configmap":               {Version: "v1", Resource: "configmaps"},
-	"namespace":               {Version: "v1", Resource: "namespaces"},
-	"node":                    {Version: "v1", Resource: "nodes"},
-	"persistentvolumeclaim":   {Version: "v1", Resource: "persistentvolumeclaims"},
-	"serviceaccount":          {Version: "v1", Resource: "serviceaccounts"},
-	"deployment":              {Group: "apps", Version: "v1", Resource: "deployments"},
-	"statefulset":             {Group: "apps", Version: "v1", Resource: "statefulsets"},
-	"daemonset":               {Group: "apps", Version: "v1", Resource: "daemonsets"},
-	"replicaset":              {Group: "apps", Version: "v1", Resource: "replicasets"},
-	"job":                     {Group: "batch", Version: "v1", Resource: "jobs"},
-	"cronjob":                 {Group: "batch", Version: "v1", Resource: "cronjobs"},
-	"ingress":                 {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
-	"horizontalpodautoscaler": {Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"},
+// aliases are short names the dashboard uses for common kinds; any other
+// listable API resource is resolved through API discovery. Secrets are
+// deliberately unreachable (see resolveKind).
+var aliases = map[string]schema.GroupVersionResource{
+	"pod":                      {Version: "v1", Resource: "pods"},
+	"service":                  {Version: "v1", Resource: "services"},
+	"configmap":                {Version: "v1", Resource: "configmaps"},
+	"namespace":                {Version: "v1", Resource: "namespaces"},
+	"node":                     {Version: "v1", Resource: "nodes"},
+	"persistentvolumeclaim":    {Version: "v1", Resource: "persistentvolumeclaims"},
+	"persistentvolume":         {Version: "v1", Resource: "persistentvolumes"},
+	"serviceaccount":           {Version: "v1", Resource: "serviceaccounts"},
+	"endpoints":                {Version: "v1", Resource: "endpoints"},
+	"event":                    {Version: "v1", Resource: "events"},
+	"limitrange":               {Version: "v1", Resource: "limitranges"},
+	"resourcequota":            {Version: "v1", Resource: "resourcequotas"},
+	"deployment":               {Group: "apps", Version: "v1", Resource: "deployments"},
+	"statefulset":              {Group: "apps", Version: "v1", Resource: "statefulsets"},
+	"daemonset":                {Group: "apps", Version: "v1", Resource: "daemonsets"},
+	"replicaset":               {Group: "apps", Version: "v1", Resource: "replicasets"},
+	"job":                      {Group: "batch", Version: "v1", Resource: "jobs"},
+	"cronjob":                  {Group: "batch", Version: "v1", Resource: "cronjobs"},
+	"ingress":                  {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
+	"ingressclass":             {Group: "networking.k8s.io", Version: "v1", Resource: "ingressclasses"},
+	"networkpolicy":            {Group: "networking.k8s.io", Version: "v1", Resource: "networkpolicies"},
+	"horizontalpodautoscaler":  {Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"},
+	"poddisruptionbudget":      {Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"},
+	"storageclass":             {Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"},
+	"role":                     {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"},
+	"rolebinding":              {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"},
+	"clusterrole":              {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterroles"},
+	"clusterrolebinding":       {Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "clusterrolebindings"},
+	"customresourcedefinition": {Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"},
+	"priorityclass":            {Group: "scheduling.k8s.io", Version: "v1", Resource: "priorityclasses"},
 }
 
-var clusterScoped = map[string]bool{"namespace": true, "node": true}
+// clusterScoped lists the cluster-scoped aliases (used when discovery is unavailable).
+var clusterScoped = map[string]bool{
+	"namespace": true, "node": true, "persistentvolume": true, "ingressclass": true, "storageclass": true,
+	"clusterrole": true, "clusterrolebinding": true, "customresourcedefinition": true, "priorityclass": true,
+}
 
-// Kubernetes implements the Kubernetes task handlers of the cluster collector.
+// protectedNamespaces cannot be deleted from the dashboard.
+var protectedNamespaces = map[string]bool{"default": true, "kube-system": true, "kube-public": true, "kube-node-lease": true, "observepilot": true}
+
+// Kubernetes implements the Kubernetes task handlers. It is registered on
+// every agent that can reach the Kubernetes API (host agent with a
+// kubeconfig, or the in-cluster collector).
 type Kubernetes struct {
 	cs     kubernetes.Interface
 	dyn    dynamic.Interface
 	mapper meta.ResettableRESTMapper
+	disco  discovery.CachedDiscoveryInterface // nil in tests: aliases only
 }
 
 // NewKubernetes builds the handlers from a REST config.
@@ -76,7 +95,8 @@ func NewKubernetes(cfg *rest.Config) (*Kubernetes, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Kubernetes{cs: cs, dyn: dyn, mapper: restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(dc))}, nil
+	cached := memory.NewMemCacheClient(dc)
+	return &Kubernetes{cs: cs, dyn: dyn, mapper: restmapper.NewDeferredDiscoveryRESTMapper(cached), disco: cached}, nil
 }
 
 // NewKubernetesWith builds the handlers from existing clients (tests).
@@ -86,51 +106,209 @@ func NewKubernetesWith(cs kubernetes.Interface, dyn dynamic.Interface, mapper me
 
 // Handlers returns every Kubernetes task handler.
 func (k *Kubernetes) Handlers() []apptasks.Handler {
-	return []apptasks.Handler{k8sList{k}, k8sGet{k}, k8sEvict{k}, k8sApply{k}, k8sRestart{k}}
+	return []apptasks.Handler{
+		k8sList{k}, k8sGet{k}, k8sResources{k}, k8sLogs{k},
+		k8sEvict{k}, k8sApply{k}, k8sRestart{k}, k8sDelete{k}, k8sScale{k}, k8sNode{k}, k8sCronJob{k},
+	}
 }
 
 type k8sList struct{ k *Kubernetes }
 type k8sGet struct{ k *Kubernetes }
+type k8sResources struct{ k *Kubernetes }
+type k8sLogs struct{ k *Kubernetes }
 type k8sEvict struct{ k *Kubernetes }
 type k8sApply struct{ k *Kubernetes }
 type k8sRestart struct{ k *Kubernetes }
+type k8sDelete struct{ k *Kubernetes }
+type k8sScale struct{ k *Kubernetes }
+type k8sNode struct{ k *Kubernetes }
+type k8sCronJob struct{ k *Kubernetes }
 
-func (k8sList) Kind() string    { return contract.TaskK8sList }
-func (k8sGet) Kind() string     { return contract.TaskK8sGet }
-func (k8sEvict) Kind() string   { return contract.TaskK8sEvict }
-func (k8sApply) Kind() string   { return contract.TaskK8sApply }
-func (k8sRestart) Kind() string { return contract.TaskK8sRestart }
+func (k8sList) Kind() string      { return contract.TaskK8sList }
+func (k8sGet) Kind() string       { return contract.TaskK8sGet }
+func (k8sResources) Kind() string { return contract.TaskK8sResources }
+func (k8sLogs) Kind() string      { return contract.TaskK8sLogs }
+func (k8sEvict) Kind() string     { return contract.TaskK8sEvict }
+func (k8sApply) Kind() string     { return contract.TaskK8sApply }
+func (k8sRestart) Kind() string   { return contract.TaskK8sRestart }
+func (k8sDelete) Kind() string    { return contract.TaskK8sDelete }
+func (k8sScale) Kind() string     { return contract.TaskK8sScale }
+func (k8sNode) Kind() string      { return contract.TaskK8sNode }
+func (k8sCronJob) Kind() string   { return contract.TaskK8sCronJob }
 
-func resolveKind(kind string) (string, schema.GroupVersionResource, error) {
-	k := strings.ToLower(strings.TrimSpace(kind))
-	if k == "secret" || k == "secrets" {
-		return "", schema.GroupVersionResource{}, apptasks.Errorf(contract.TaskCodeForbidden, "Secrets are never read or written by ObservePilot")
-	}
-	k = strings.TrimSuffix(k, "s")
-	if k == "ingresse" {
-		k = "ingress"
-	}
-	gvr, ok := kinds[k]
-	if !ok {
-		names := make([]string, 0, len(kinds))
-		for n := range kinds {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		return "", gvr, apptasks.Errorf(contract.TaskCodeInvalid, "unsupported kind %q (supported: %s)", kind, strings.Join(names, ", "))
-	}
-	return k, gvr, nil
+// resolved is a kind resolved to an API resource.
+type resolved struct {
+	name       string // alias or "resource.group" id
+	gvr        schema.GroupVersionResource
+	namespaced bool
 }
 
-func (k *Kubernetes) resource(kind, ns string) (dynamic.ResourceInterface, string, error) {
-	name, gvr, err := resolveKind(kind)
+var errSecrets = apptasks.Errorf(contract.TaskCodeForbidden, "Secrets are never read or written by ObservePilot")
+
+func isSecret(gvr schema.GroupVersionResource) bool {
+	return gvr.Group == "" && gvr.Resource == "secrets"
+}
+
+// aliasFor normalizes a kind to an alias ("Deployments" → "deployment").
+func aliasFor(kind string) (string, bool) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if _, ok := aliases[k]; ok {
+		return k, true
+	}
+	for _, c := range []string{strings.TrimSuffix(k, "s"), strings.TrimSuffix(k, "es"), strings.TrimSuffix(k, "ies") + "y"} {
+		if _, ok := aliases[c]; ok {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+// resolveKind maps a kind to an API resource: an alias, a plural resource,
+// "resource.group", a Kind, or a short name. Secrets are always refused.
+func (k *Kubernetes) resolveKind(kind string) (resolved, error) {
+	k0 := strings.ToLower(strings.TrimSpace(kind))
+	if k0 == "" {
+		return resolved{}, apptasks.Errorf(contract.TaskCodeInvalid, "kind is required")
+	}
+	if k0 == "secret" || k0 == "secrets" || k0 == "secrets.v1" {
+		return resolved{}, errSecrets
+	}
+	if a, ok := aliasFor(k0); ok {
+		r := resolved{name: a, gvr: aliases[a], namespaced: !clusterScoped[a]}
+		if k.disco != nil { // prefer the server's scope / preferred version
+			if d, ok := k.discover(a); ok && d.gvr.GroupResource() == r.gvr.GroupResource() {
+				r.gvr, r.namespaced = d.gvr, d.namespaced
+			}
+		}
+		return r, nil
+	}
+	if k.disco != nil {
+		if r, ok := k.discover(k0); ok {
+			if isSecret(r.gvr) {
+				return resolved{}, errSecrets
+			}
+			return r, nil
+		}
+	}
+	return resolved{}, apptasks.Errorf(contract.TaskCodeInvalid, "unknown or unsupported kind %q (use k8s.resources for the list)", kind)
+}
+
+// discover looks a kind up in the server's preferred API resources.
+func (k *Kubernetes) discover(q string) (resolved, bool) {
+	for attempt := 0; attempt < 2; attempt++ {
+		for _, rt := range k.apiResources() {
+			id := strings.ToLower(rt.ID)
+			match := q == id || q == strings.ToLower(rt.Resource) || q == strings.ToLower(rt.Kind) ||
+				(rt.Group != "" && (q == strings.ToLower(rt.Resource+"."+rt.Group) || q == strings.ToLower(rt.Kind+"."+rt.Group)))
+			for _, sn := range rt.ShortNames {
+				match = match || q == strings.ToLower(sn)
+			}
+			if match {
+				return resolved{name: rt.ID, gvr: schema.GroupVersionResource{Group: rt.Group, Version: rt.Version, Resource: rt.Resource}, namespaced: rt.Namespaced}, true
+			}
+		}
+		if attempt == 0 { // a CRD may have been installed since the cache was filled
+			k.disco.Invalidate()
+		}
+	}
+	return resolved{}, false
+}
+
+// apiResources lists the listable API resources (no subresources, no Secrets).
+func (k *Kubernetes) apiResources() []contract.K8sResourceType {
+	if k.disco == nil {
+		out := make([]contract.K8sResourceType, 0, len(aliases))
+		for a, gvr := range aliases {
+			out = append(out, contract.K8sResourceType{ID: a, Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Kind: a, Namespaced: !clusterScoped[a],
+				Verbs: []string{"get", "list"}, Category: category(gvr.Group, gvr.Resource)})
+		}
+		return out
+	}
+	lists, err := k.disco.ServerPreferredResources()
+	if err != nil && len(lists) == 0 {
+		return nil // partial discovery failures (e.g. metrics API down) still return the other groups
+	}
+	byGR := map[schema.GroupResource]string{}
+	for a, gvr := range aliases {
+		byGR[gvr.GroupResource()] = a
+	}
+	var out []contract.K8sResourceType
+	for _, l := range lists {
+		gv, err := schema.ParseGroupVersion(l.GroupVersion)
+		if err != nil {
+			continue
+		}
+		for _, r := range l.APIResources {
+			if strings.Contains(r.Name, "/") || !contains(r.Verbs, "list") {
+				continue
+			}
+			gvr := gv.WithResource(r.Name)
+			if isSecret(gvr) {
+				continue
+			}
+			id := byGR[gvr.GroupResource()]
+			if id == "" {
+				id = r.Name
+				if gv.Group != "" {
+					id = r.Name + "." + gv.Group
+				}
+			}
+			out = append(out, contract.K8sResourceType{ID: id, Group: gv.Group, Version: gv.Version, Kind: r.Kind, Resource: r.Name, Namespaced: r.Namespaced,
+				Verbs: append([]string(nil), r.Verbs...), ShortNames: r.ShortNames, Category: category(gv.Group, r.Name)})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Category != out[j].Category {
+			return out[i].Category < out[j].Category
+		}
+		return out[i].Kind < out[j].Kind
+	})
+	return out
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// category groups resource types in the dashboard's resource browser.
+func category(group, resource string) string {
+	switch group {
+	case "", "apps", "batch", "autoscaling", "policy", "networking.k8s.io", "storage.k8s.io", "rbac.authorization.k8s.io",
+		"scheduling.k8s.io", "node.k8s.io", "discovery.k8s.io", "coordination.k8s.io", "apiextensions.k8s.io",
+		"admissionregistration.k8s.io", "certificates.k8s.io", "flowcontrol.apiserver.k8s.io", "events.k8s.io",
+		"apiregistration.k8s.io", "resource.k8s.io", "storagemigration.k8s.io", "internal.apiserver.k8s.io", "authentication.k8s.io", "authorization.k8s.io":
+	default:
+		return "custom"
+	}
+	switch resource {
+	case "pods", "deployments", "statefulsets", "daemonsets", "replicasets", "jobs", "cronjobs", "replicationcontrollers", "horizontalpodautoscalers", "poddisruptionbudgets":
+		return "workloads"
+	case "services", "endpoints", "endpointslices", "ingresses", "ingressclasses", "networkpolicies":
+		return "network"
+	case "configmaps", "limitranges", "resourcequotas", "priorityclasses", "runtimeclasses", "leases", "mutatingwebhookconfigurations", "validatingwebhookconfigurations", "validatingadmissionpolicies", "validatingadmissionpolicybindings":
+		return "config"
+	case "persistentvolumeclaims", "persistentvolumes", "storageclasses", "volumeattachments", "csidrivers", "csinodes", "csistoragecapacities", "volumeattributesclasses":
+		return "storage"
+	case "serviceaccounts", "roles", "rolebindings", "clusterroles", "clusterrolebindings", "certificatesigningrequests":
+		return "access"
+	}
+	return "cluster"
+}
+
+func (k *Kubernetes) resource(kind, ns string) (dynamic.ResourceInterface, resolved, error) {
+	r, err := k.resolveKind(kind)
 	if err != nil {
-		return nil, "", err
+		return nil, r, err
 	}
-	if clusterScoped[name] {
-		return k.dyn.Resource(gvr), name, nil
+	if !r.namespaced {
+		return k.dyn.Resource(r.gvr), r, nil
 	}
-	return k.dyn.Resource(gvr).Namespace(ns), name, nil
+	return k.dyn.Resource(r.gvr).Namespace(ns), r, nil
 }
 
 func k8sErr(err error) error {
@@ -138,13 +316,25 @@ func k8sErr(err error) error {
 	case apierrors.IsNotFound(err):
 		return apptasks.Errorf(contract.TaskCodeInvalid, "%v", err)
 	case apierrors.IsForbidden(err):
-		return apptasks.Errorf(contract.TaskCodeForbidden, "%v (grant the RBAC in deployments/kubernetes/agent/rbac-actions.yaml for write actions)", err)
-	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err), apierrors.IsConflict(err):
+		return apptasks.Errorf(contract.TaskCodeForbidden, "%v (the agent's Kubernetes RBAC does not allow this; write actions need the operate role, see deployments/kubernetes/host-agent)", err)
+	case apierrors.IsConflict(err):
+		return apptasks.Errorf(contract.TaskCodeInvalid, "%v (the object changed since it was loaded: reload it and edit again)", err)
+	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err), apierrors.IsAlreadyExists(err):
 		return apptasks.Errorf(contract.TaskCodeInvalid, "%v", err)
 	case apierrors.IsTooManyRequests(err):
 		return apptasks.Errorf(contract.TaskCodeFailed, "%v (a PodDisruptionBudget may forbid this eviction right now)", err)
 	}
 	return err
+}
+
+// ── resources ───────────────────────────────────────────────────────────
+
+func (h k8sResources) Run(context.Context, json.RawMessage) (any, error) {
+	out := h.k.apiResources()
+	if out == nil {
+		return nil, apptasks.Errorf(contract.TaskCodeUnavailable, "Kubernetes API discovery failed")
+	}
+	return out, nil
 }
 
 // ── list ────────────────────────────────────────────────────────────────
@@ -154,27 +344,17 @@ func (h k8sList) Run(ctx context.Context, params json.RawMessage) (any, error) {
 	if err := apptasks.Decode(params, &p); err != nil {
 		return nil, err
 	}
-	ri, kind, err := h.k.resource(p.Kind, p.Namespace)
+	ri, r, err := h.k.resource(p.Kind, p.Namespace)
 	if err != nil {
 		return nil, err
 	}
-	list, err := ri.List(ctx, metav1.ListOptions{Limit: 2000})
+	list, err := ri.List(ctx, metav1.ListOptions{Limit: 2000, LabelSelector: p.LabelSelector, FieldSelector: p.FieldSelector})
 	if err != nil {
 		return nil, k8sErr(err)
 	}
 	out := make([]contract.K8sObjectSummary, 0, len(list.Items))
 	for i := range list.Items {
-		o := &list.Items[i]
-		s := contract.K8sObjectSummary{Kind: kind, Namespace: o.GetNamespace(), Name: o.GetName(), Created: o.GetCreationTimestamp().Format(time.RFC3339), Status: summarize(kind, o)}
-		if kind == "pod" {
-			s.Node, _, _ = unstructured.NestedString(o.Object, "spec", "nodeName")
-		}
-		if kind == "configmap" {
-			data, _, _ := unstructured.NestedMap(o.Object, "data")
-			bin, _, _ := unstructured.NestedMap(o.Object, "binaryData")
-			s.Keys = len(data) + len(bin)
-		}
-		out = append(out, s)
+		out = append(out, summarizeObject(r.name, &list.Items[i]))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Namespace != out[j].Namespace {
@@ -183,26 +363,6 @@ func (h k8sList) Run(ctx context.Context, params json.RawMessage) (any, error) {
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
-}
-
-func summarize(kind string, o *unstructured.Unstructured) string {
-	i64 := func(f ...string) int64 { v, _, _ := unstructured.NestedInt64(o.Object, f...); return v }
-	str := func(f ...string) string { v, _, _ := unstructured.NestedString(o.Object, f...); return v }
-	switch kind {
-	case "pod":
-		return str("status", "phase")
-	case "deployment", "statefulset", "replicaset":
-		return fmt.Sprintf("%d/%d ready", i64("status", "readyReplicas"), i64("spec", "replicas"))
-	case "daemonset":
-		return fmt.Sprintf("%d/%d ready", i64("status", "numberReady"), i64("status", "desiredNumberScheduled"))
-	case "job":
-		return fmt.Sprintf("%d succeeded, %d failed", i64("status", "succeeded"), i64("status", "failed"))
-	case "service":
-		return str("spec", "type")
-	case "persistentvolumeclaim", "namespace":
-		return str("status", "phase")
-	}
-	return ""
 }
 
 // ── get ─────────────────────────────────────────────────────────────────
@@ -215,7 +375,7 @@ func (h k8sGet) Run(ctx context.Context, params json.RawMessage) (any, error) {
 	if p.Name == "" {
 		return nil, apptasks.Errorf(contract.TaskCodeInvalid, "name is required")
 	}
-	ri, kind, err := h.k.resource(p.Kind, p.Namespace)
+	ri, r, err := h.k.resource(p.Kind, p.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -223,17 +383,17 @@ func (h k8sGet) Run(ctx context.Context, params json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, k8sErr(err)
 	}
-	redacted := clean(o, kind)
+	redacted := clean(o)
 	y, err := yaml.Marshal(o.Object)
 	if err != nil {
 		return nil, err
 	}
-	return contract.K8sObject{Kind: kind, Namespace: o.GetNamespace(), Name: o.GetName(), YAML: string(y), Redacted: redacted}, nil
+	return contract.K8sObject{Kind: r.name, Namespace: o.GetNamespace(), Name: o.GetName(), YAML: string(y), Redacted: redacted}, nil
 }
 
 // clean strips server bookkeeping and redacts sensitive ConfigMap values /
 // container env values. It returns the number of redacted values.
-func clean(o *unstructured.Unstructured, kind string) int {
+func clean(o *unstructured.Unstructured) int {
 	o.SetManagedFields(nil)
 	ann := o.GetAnnotations()
 	if _, ok := ann["kubectl.kubernetes.io/last-applied-configuration"]; ok {
@@ -241,7 +401,7 @@ func clean(o *unstructured.Unstructured, kind string) int {
 		o.SetAnnotations(ann)
 	}
 	n := 0
-	if kind == "configmap" {
+	if o.GetKind() == "ConfigMap" {
 		if data, ok, _ := unstructured.NestedStringMap(o.Object, "data"); ok {
 			n += apptasks.RedactMap(data)
 			_ = unstructured.SetNestedStringMap(o.Object, data, "data")
@@ -282,152 +442,4 @@ func redactPodEnv(obj map[string]any) int {
 	}
 	walk(obj)
 	return n
-}
-
-// ── evict ───────────────────────────────────────────────────────────────
-
-func (h k8sEvict) Run(ctx context.Context, params json.RawMessage) (any, error) {
-	var p contract.K8sRef
-	if err := apptasks.Decode(params, &p); err != nil {
-		return nil, err
-	}
-	if p.Namespace == "" || p.Name == "" {
-		return nil, apptasks.Errorf(contract.TaskCodeInvalid, "namespace and pod name are required")
-	}
-	ev := &policyv1.Eviction{ObjectMeta: metav1.ObjectMeta{Name: p.Name, Namespace: p.Namespace}}
-	if err := h.k.cs.PolicyV1().Evictions(p.Namespace).Evict(ctx, ev); err != nil {
-		return nil, k8sErr(err)
-	}
-	return contract.K8sObject{Kind: "pod", Namespace: p.Namespace, Name: p.Name, Message: "eviction accepted; the controller will reschedule the pod"}, nil
-}
-
-// ── apply ───────────────────────────────────────────────────────────────
-
-func (h k8sApply) Run(ctx context.Context, params json.RawMessage) (any, error) {
-	var p contract.K8sApplyParams
-	if err := apptasks.Decode(params, &p); err != nil {
-		return nil, err
-	}
-	if strings.Contains(p.YAML, apptasks.Redacted) {
-		return nil, apptasks.Errorf(contract.TaskCodeInvalid, "the manifest still contains redacted values (%s); replace them with real values or remove those keys before applying", apptasks.Redacted)
-	}
-	docs, err := splitManifest(p.YAML)
-	if err != nil {
-		return nil, apptasks.Errorf(contract.TaskCodeInvalid, "invalid YAML: %v", err)
-	}
-	if len(docs) == 0 {
-		return nil, apptasks.Errorf(contract.TaskCodeInvalid, "the manifest contains no objects")
-	}
-	if len(docs) > 50 {
-		return nil, apptasks.Errorf(contract.TaskCodeInvalid, "at most 50 objects per apply")
-	}
-	for _, d := range docs {
-		if strings.EqualFold(d.GetKind(), "Secret") {
-			return nil, apptasks.Errorf(contract.TaskCodeForbidden, "Secrets cannot be applied through ObservePilot (keep them out of the platform and audit log)")
-		}
-		if d.GetName() == "" {
-			return nil, apptasks.Errorf(contract.TaskCodeInvalid, "%s without metadata.name", d.GetKind())
-		}
-	}
-	res := contract.K8sApplyResult{DryRun: p.DryRun}
-	for _, d := range docs {
-		gvk := d.GroupVersionKind()
-		m, err := h.k.mapper.RESTMapping(gvk.GroupKind(), gvk.Version)
-		if err != nil {
-			h.k.mapper.Reset()
-			if m, err = h.k.mapper.RESTMapping(gvk.GroupKind(), gvk.Version); err != nil {
-				return res, apptasks.Errorf(contract.TaskCodeInvalid, "unknown kind %s: %v", gvk, err)
-			}
-		}
-		var ri dynamic.ResourceInterface = h.k.dyn.Resource(m.Resource)
-		if m.Scope.Name() == meta.RESTScopeNameNamespace {
-			ns := d.GetNamespace()
-			if ns == "" {
-				ns = p.Namespace
-			}
-			if ns == "" {
-				ns = "default"
-			}
-			d.SetNamespace(ns)
-			ri = h.k.dyn.Resource(m.Resource).Namespace(ns)
-		}
-		d.SetManagedFields(nil)
-		d.SetResourceVersion("")
-		body, err := json.Marshal(d.Object)
-		if err != nil {
-			return res, err
-		}
-		opts := metav1.PatchOptions{FieldManager: FieldManager, Force: &p.Force}
-		if p.DryRun {
-			opts.DryRun = []string{metav1.DryRunAll}
-		}
-		out, err := ri.Patch(ctx, d.GetName(), types.ApplyPatchType, body, opts)
-		if err != nil {
-			return res, k8sErr(err)
-		}
-		redacted := clean(out, strings.ToLower(out.GetKind()))
-		y, _ := yaml.Marshal(out.Object)
-		msg := "applied"
-		if p.DryRun {
-			msg = "dry-run OK (server-side validation passed, nothing changed)"
-		}
-		res.Objects = append(res.Objects, contract.K8sObject{Kind: out.GetKind(), Namespace: out.GetNamespace(), Name: out.GetName(), YAML: string(y), Redacted: redacted, DryRun: p.DryRun, Message: msg})
-	}
-	return res, nil
-}
-
-func splitManifest(text string) ([]*unstructured.Unstructured, error) {
-	dec := k8syaml.NewYAMLOrJSONDecoder(bytes.NewBufferString(text), 4096)
-	var out []*unstructured.Unstructured
-	for {
-		var obj map[string]any
-		if err := dec.Decode(&obj); err != nil {
-			if errors.Is(err, io.EOF) {
-				return out, nil
-			}
-			return nil, err
-		}
-		if len(obj) == 0 {
-			continue
-		}
-		u := &unstructured.Unstructured{Object: obj}
-		if u.GetKind() == "List" {
-			items, _, _ := unstructured.NestedSlice(obj, "items")
-			for _, it := range items {
-				if m, ok := it.(map[string]any); ok {
-					out = append(out, &unstructured.Unstructured{Object: m})
-				}
-			}
-			continue
-		}
-		if u.GetAPIVersion() == "" || u.GetKind() == "" {
-			return nil, fmt.Errorf("every document needs apiVersion and kind")
-		}
-		out = append(out, u)
-	}
-}
-
-// ── rollout restart ─────────────────────────────────────────────────────
-
-func (h k8sRestart) Run(ctx context.Context, params json.RawMessage) (any, error) {
-	var p contract.K8sRef
-	if err := apptasks.Decode(params, &p); err != nil {
-		return nil, err
-	}
-	kind := strings.TrimSuffix(strings.ToLower(p.Kind), "s")
-	if kind != "deployment" && kind != "statefulset" && kind != "daemonset" {
-		return nil, apptasks.Errorf(contract.TaskCodeInvalid, "rollout restart supports deployment, statefulset and daemonset")
-	}
-	if p.Namespace == "" || p.Name == "" {
-		return nil, apptasks.Errorf(contract.TaskCodeInvalid, "namespace and name are required")
-	}
-	ri, _, err := h.k.resource(kind, p.Namespace)
-	if err != nil {
-		return nil, err
-	}
-	patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":%q}}}}}`, time.Now().UTC().Format(time.RFC3339))
-	if _, err := ri.Patch(ctx, p.Name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{FieldManager: FieldManager}); err != nil {
-		return nil, k8sErr(err)
-	}
-	return contract.K8sObject{Kind: kind, Namespace: p.Namespace, Name: p.Name, Message: "rollout restart triggered"}, nil
 }

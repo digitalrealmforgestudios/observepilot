@@ -1,192 +1,138 @@
 "use client";
 
-import { useState } from "react";
-import { Boxes, FileCode2, KeyRound, Layers, ListTree, Network, ScrollText, Server, ShipWheel, Zap } from "lucide-react";
-import { K8sExplorer } from "./k8s-explorer";
-import { useApi } from "@/hooks/use-api";
-import { DashboardRow, PageHeader } from "@/components/layouts/app-shell";
+// Kubernetes page: template variables (cluster / node / namespace), a
+// Grafana-style dashboard, a Lens-style resource browser with full
+// create / edit / delete / scale / evict / drain operations, inventory
+// tables, events and logs — all served by one agent connected to the
+// Kubernetes API (host agent with the kubernetes profile or a cluster collector).
+
+import { useMemo, useState } from "react";
+import { Boxes, FolderTree, LayoutDashboard, Layers, ListTree, Network, ScrollText, Server, ShipWheel, Zap } from "lucide-react";
+import { PageHeader } from "@/components/layouts/app-shell";
 import { DataTable } from "@/components/tables/data-table";
 import { columns } from "@/components/infrastructure/resource-columns";
 import { LogViewer } from "@/components/infrastructure/log-viewer";
-import { MetricPanel, MetricStat, Panel, StatPanel } from "@/components/panels/panel";
-import { Donut } from "@/components/charts/viz";
-import { SEMANTIC } from "@/components/charts/echarts";
-import { EmptyState, ErrorBox, Input, Tabs } from "@/components/ui";
+import { EmptyState, ErrorBox, Input, Skeleton, Tabs } from "@/components/ui";
+import { useApi } from "@/hooks/use-api";
 import { useTimeRange } from "@/lib/ui-state";
-import { promEscape, titleCase } from "@/lib/utils";
-import type { Page, Resource } from "@/types/api";
+import type { K8sObjectSummary, Page, Resource } from "@/types/api";
+import { attr, K8sProvider, matchesVars, singleNamespace, useK8s } from "./context";
+import { OverviewDashboard } from "./overview-dashboard";
+import { ResourceBrowser } from "./resource-browser";
+import { ResourceDetail } from "./resource-detail";
+import { VariableBar } from "./variables";
 
-type Tab = "clusters" | "nodes" | "namespaces" | "pods" | "workloads" | "explorer" | "configmaps" | "events" | "logs";
-
-const PHASE_COLORS: Record<string, string> = { Running: SEMANTIC.ok, Succeeded: SEMANTIC.info, Pending: SEMANTIC.warn, Failed: SEMANTIC.crit, Unknown: SEMANTIC.muted };
+type Tab = "dashboard" | "resources" | "pods" | "workloads" | "nodes" | "namespaces" | "clusters" | "events" | "logs";
 
 export function KubernetesView() {
+  return (
+    <K8sProvider>
+      <KubernetesPage />
+    </K8sProvider>
+  );
+}
+
+const WORKLOAD_KIND: Record<string, string> = { k8s_deployment: "deployment", k8s_statefulset: "statefulset", k8s_daemonset: "daemonset", k8s_job: "job" };
+
+function KubernetesPage() {
+  const { vars, inventory, access } = useK8s();
   const { refreshMs } = useTimeRange();
   const refetch = refreshMs || false;
-  const [tab, setTab] = useState<Tab>("pods");
-  const [ns, setNs] = useState("");
+  const [tab, setTab] = useState<Tab>("dashboard");
   const [pod, setPod] = useState("");
+  const [detail, setDetail] = useState<{ obj: K8sObjectSummary; tab?: "logs" | "overview" }>();
+
+  const ns = singleNamespace(vars);
   const nsQ = ns ? { "attr.k8s.namespace.name": ns } : {};
-  const clusters = useApi<Page<Resource>>("/kubernetes/clusters", { limit: 100 }, { refetchInterval: refetch });
-  const nodes = useApi<Page<Resource>>("/kubernetes/nodes", { limit: 5000 }, { refetchInterval: refetch });
-  const namespaces = useApi<Page<Resource>>("/kubernetes/namespaces", { limit: 5000 });
   const pods = useApi<Page<Resource>>("/kubernetes/pods", { limit: 5000, ...nsQ }, { refetchInterval: refetch });
   const workloads = useApi<Page<Resource>>("/kubernetes/workloads", { limit: 5000, ...nsQ }, { refetchInterval: refetch });
 
-  const podList = pods.data?.items ?? [];
-  const nodeList = nodes.data?.items ?? [];
-  const phases: Record<string, number> = {};
-  podList.forEach((p) => {
-    const ph = p.attributes?.["k8s.pod.phase"] || titleCase(p.state || "unknown");
-    phases[ph] = (phases[ph] ?? 0) + 1;
-  });
-  const readyNodes = nodeList.filter((n) => n.state === "ready" || n.attributes?.["k8s.node.ready"] === "true").length;
-  const wl = workloads.data?.items ?? [];
-  const deployments = wl.filter((w) => w.type === "k8s_deployment");
-  const healthyDeploy = deployments.filter((d) => d.attributes?.["k8s.replicas.ready"] === d.attributes?.["k8s.replicas.desired"]).length;
-  const restarts = podList.reduce((n, p) => n + Number(p.attributes?.["k8s.pod.restarts"] ?? 0), 0);
-  const sel = ns ? `{k8s_namespace_name="${promEscape(ns)}"}` : "";
-  const noCluster = clusters.data?.total === 0 && !clusters.isLoading;
+  const podList = useMemo(() => (pods.data?.items ?? []).filter((p) => matchesVars(p, vars)), [pods.data, vars]);
+  const wl = useMemo(() => (workloads.data?.items ?? []).filter((w) => matchesVars(w, vars, ["cluster", "namespace"])), [workloads.data, vars]);
+  const nodeList = useMemo(() => inventory.nodes.filter((n) => matchesVars(n, vars, ["cluster"]) && (!vars.nodes.length || vars.nodes.includes(attr(n, "k8s.node.name") || n.name))), [inventory.nodes, vars]);
+  const nsList = useMemo(() => inventory.namespaces.filter((n) => matchesVars(n, vars, ["cluster"]) && (!vars.namespaces.length || vars.namespaces.includes(n.name))), [inventory.namespaces, vars]);
+  const clusterList = useMemo(() => inventory.clusters.filter((c) => !vars.cluster || (attr(c, "k8s.cluster.name") || c.name) === vars.cluster), [inventory.clusters, vars.cluster]);
+
+  const noCluster = !inventory.loading && inventory.clusters.length === 0;
+  const open = (obj: K8sObjectSummary, t?: "logs" | "overview") => (access.agent ? setDetail({ obj, tab: t }) : undefined);
 
   return (
     <div>
       <PageHeader
         icon={ShipWheel}
         title="Kubernetes"
-        description="Clusters, nodes, workloads and pods from the node agent (DaemonSet) and cluster collector (Deployment)."
-        actions={<Input placeholder="Namespace filter" value={ns} onChange={(e) => setNs(e.target.value)} className="h-8 w-48 text-xs" />}
+        description="Cluster, node, namespace and workload observability with full object management — served by one agent connected to the Kubernetes API."
       />
       {noCluster ? (
         <EmptyState title="No Kubernetes cluster reported yet" icon={ShipWheel}>
-          Deploy <code className="font-mono text-xs">kubectl apply -k deployments/kubernetes/agent</code> — a node agent DaemonSet plus a cluster collector Deployment with read-only RBAC (no cluster-admin). Clusters, nodes, workloads, pods, events and container logs appear here automatically.
+          Install the agent on a Kubernetes node with the kubernetes profile: add <code className="font-mono text-xs">OBSERVEPILOT_PROFILES=kubernetes</code> to the install-agent.sh command (and{" "}
+          <code className="font-mono text-xs">OBSERVEPILOT_K8S_ACTIONS=1</code> to manage objects from here). The installer creates read-only RBAC and a dedicated kubeconfig — no cluster-admin, no
+          Secrets. Clusters, nodes, workloads, pods, events, kubelet metrics and container logs then appear automatically. For large multi-node clusters, the DaemonSet + cluster collector in{" "}
+          <code className="font-mono text-xs">deployments/kubernetes/agent</code> is an alternative.
         </EmptyState>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-            <StatPanel title="Clusters" icon={ShipWheel} loading={clusters.isLoading} value={clusters.data?.total} unit="count" color={SEMANTIC.info} sub={clusters.data?.items[0]?.attributes?.["k8s.version"] ?? "version —"} />
-            <StatPanel
-              title="Nodes ready"
-              icon={Server}
-              loading={nodes.isLoading}
-              display={`${readyNodes}/${nodeList.length}`}
-              value={nodeList.length ? readyNodes / nodeList.length : undefined}
-              thresholds={{ warn: 0.999, crit: 0.8 }}
-              invert
-              sub={`${namespaces.data?.total ?? 0} namespaces`}
-            />
-            <StatPanel title="Pods running" icon={Boxes} loading={pods.isLoading} display={`${phases.Running ?? 0}/${podList.length}`} color={SEMANTIC.ok} sub={ns ? `namespace ${ns}` : "all namespaces"} />
-            <StatPanel
-              title="Pending / failed"
-              loading={pods.isLoading}
-              display={`${phases.Pending ?? 0} / ${phases.Failed ?? 0}`}
-              color={(phases.Pending ?? 0) + (phases.Failed ?? 0) ? SEMANTIC.crit : SEMANTIC.ok}
-              sub="pods not running"
-            />
-            <StatPanel
-              title="Deployments"
-              icon={Layers}
-              loading={workloads.isLoading}
-              display={`${healthyDeploy}/${deployments.length}`}
-              color={healthyDeploy === deployments.length ? SEMANTIC.ok : SEMANTIC.warn}
-              sub="fully available"
-            />
-            <StatPanel title="Container restarts" icon={Zap} loading={pods.isLoading} value={restarts} unit="count" color={restarts ? SEMANTIC.warn : SEMANTIC.ok} sub="current pods" />
-          </div>
-
-          <DashboardRow title="Resource usage" icon={Zap}>
-            <div className="grid gap-3 xl:grid-cols-3">
-              <MetricPanel
-                title="Node CPU (cores)"
-                queries={[
-                  { query: "sum by (k8s_node_name) (k8s_node_cpu_usage)", name: (l) => `${l.k8s_node_name} used` },
-                  { query: "sum by (k8s_node_name) (k8s_node_cpu_allocatable)", name: (l) => `${l.k8s_node_name} allocatable` },
-                ]}
-                unit="number"
-                min={0}
-                area={false}
-                group="k8s"
-              />
-              <MetricPanel
-                title="Node memory (working set)"
-                queries={[
-                  { query: "sum by (k8s_node_name) (k8s_node_memory_working_set)", name: (l) => `${l.k8s_node_name} used` },
-                  { query: "sum by (k8s_node_name) (k8s_node_memory_allocatable)", name: (l) => `${l.k8s_node_name} allocatable` },
-                ]}
-                unit="bytes"
-                min={0}
-                area={false}
-                group="k8s"
-              />
-              <Panel title="Pod phases">
-                <Donut data={Object.entries(phases).map(([k, v]) => ({ name: k, value: v, color: PHASE_COLORS[k] }))} unit="count" height={170} centerLabel="pods" />
-              </Panel>
-              <MetricPanel title="Top pods by CPU (cores)" queries={[{ query: `topk(10, sum by (k8s_namespace_name, k8s_pod_name) (k8s_pod_cpu_usage${sel}))`, name: (l) => `${l.k8s_namespace_name}/${l.k8s_pod_name}` }]} unit="number" min={0} legend="table" group="k8s" />
-              <MetricPanel title="Top pods by memory" queries={[{ query: `topk(10, sum by (k8s_namespace_name, k8s_pod_name) (k8s_pod_memory_working_set${sel}))`, name: (l) => `${l.k8s_namespace_name}/${l.k8s_pod_name}` }]} unit="bytes" min={0} legend="table" group="k8s" />
-              <MetricPanel
-                title="Pod restarts (rate)"
-                description="Restarts per pod over the selected window — crash loops stand out immediately."
-                queries={[{ query: `topk(10, sum by (k8s_namespace_name, k8s_pod_name) (increase(k8s_pod_restarts${sel}[15m]))) > 0`, name: (l) => `${l.k8s_namespace_name}/${l.k8s_pod_name}` }]}
-                unit="count"
-                min={0}
-                type="bar"
-                group="k8s"
-              />
-            </div>
-            <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
-              <MetricStat title="Cluster pods" query="sum(k8s_cluster_pods)" unit="count" color={SEMANTIC.info} />
-              <MetricStat title="Ready nodes" query="sum(k8s_cluster_nodes_ready)" unit="count" color={SEMANTIC.ok} />
-              <MetricStat title="Failed jobs" query="sum(k8s_cluster_jobs_failed)" unit="count" color={SEMANTIC.crit} />
-              <MetricStat title="Deployments" query="sum(k8s_cluster_deployments)" unit="count" color={SEMANTIC.info} />
-            </div>
-          </DashboardRow>
-
+          <VariableBar />
           <Tabs
-            className="mt-6"
             value={tab}
             onChange={setTab}
             tabs={[
+              { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+              { id: "resources", label: "Resources", icon: FolderTree },
               { id: "pods", label: "Pods", count: podList.length, icon: Boxes },
               { id: "workloads", label: "Workloads", count: wl.length, icon: Layers },
               { id: "nodes", label: "Nodes", count: nodeList.length, icon: Server },
-              { id: "namespaces", label: "Namespaces", count: namespaces.data?.total, icon: ListTree },
-              { id: "clusters", label: "Clusters", count: clusters.data?.total, icon: Network },
-              { id: "explorer", label: "Explorer & YAML", icon: FileCode2 },
-              { id: "configmaps", label: "ConfigMaps", icon: KeyRound },
+              { id: "namespaces", label: "Namespaces", count: nsList.length, icon: ListTree },
+              { id: "clusters", label: "Clusters", count: clusterList.length, icon: Network },
               { id: "events", label: "Events", icon: Zap },
               { id: "logs", label: "Container logs", icon: ScrollText },
             ]}
           />
           <div className="mt-4">
+            {tab === "dashboard" && <OverviewDashboard />}
+            {tab === "resources" && <ResourceBrowser />}
             {tab === "pods" && (
               <>
                 {pods.error && <ErrorBox error={pods.error} />}
                 <DataTable
                   data={podList}
                   columns={columns.k8sPod}
-                  searchPlaceholder="Filter pods… (click a pod for its logs)"
+                  searchPlaceholder="Filter pods… (click a pod for logs, YAML and actions)"
                   onRowClick={(r) => {
-                    setPod(r.attributes?.["k8s.pod.name"] ?? "");
-                    setTab("logs");
+                    const name = attr(r, "k8s.pod.name") || r.name.split("/").pop() || r.name;
+                    const namespace = attr(r, "k8s.namespace.name");
+                    if (access.agent) open({ kind: "pod", name, namespace, node: attr(r, "k8s.node.name"), status: attr(r, "k8s.pod.phase") || undefined, owner: attr(r, "k8s.owner") || undefined }, "logs");
+                    else {
+                      setPod(name);
+                      setTab("logs");
+                    }
                   }}
                 />
               </>
             )}
-            {tab === "workloads" && <DataTable data={wl} columns={columns.k8sWorkload} searchPlaceholder="Filter workloads…" />}
-            {tab === "nodes" && <DataTable data={nodeList} columns={columns.k8sNode} />}
-            {tab === "namespaces" && <DataTable data={namespaces.data?.items ?? []} columns={columns.k8sNamespace} />}
-            {tab === "clusters" && <DataTable data={clusters.data?.items ?? []} columns={columns.k8sCluster} />}
-            {tab === "explorer" && <K8sExplorer initialKind="deployment" />}
-            {tab === "configmaps" && <K8sExplorer key="cm" initialKind="configmap" />}
-            {tab === "events" && <LogViewer filter={{ source: "kubernetes_events", namespace: ns || undefined }} />}
+            {tab === "workloads" && (
+              <DataTable
+                data={wl}
+                columns={columns.k8sWorkload}
+                searchPlaceholder="Filter workloads… (click for YAML and actions)"
+                onRowClick={(r) => open({ kind: WORKLOAD_KIND[r.type] ?? r.type.replace("k8s_", ""), name: r.name.split("/").pop() ?? r.name, namespace: attr(r, "k8s.namespace.name") })}
+              />
+            )}
+            {tab === "nodes" && <DataTable data={nodeList} columns={columns.k8sNode} onRowClick={(r) => open({ kind: "node", name: attr(r, "k8s.node.name") || r.name })} />}
+            {tab === "namespaces" && <DataTable data={nsList} columns={columns.k8sNamespace} onRowClick={(r) => open({ kind: "namespace", name: r.name })} />}
+            {tab === "clusters" && <DataTable data={clusterList} columns={columns.k8sCluster} />}
+            {tab === "events" && <LogViewer filter={{ source: "kubernetes_events", namespace: ns }} />}
             {tab === "logs" && (
               <div className="space-y-2">
                 <Input placeholder="Pod name" value={pod} onChange={(e) => setPod(e.target.value)} className="h-8 max-w-xs text-xs" />
-                <LogViewer filter={{ source: "kubernetes", namespace: ns || undefined, pod: pod || undefined }} />
+                <LogViewer filter={{ source: "kubernetes", namespace: ns, pod: pod || undefined }} />
               </div>
             )}
           </div>
         </>
       )}
+      {inventory.loading && !inventory.clusters.length && <Skeleton className="mt-4 h-40" />}
+      {detail && <ResourceDetail obj={detail.obj} initialTab={detail.tab} onClose={() => setDetail(undefined)} />}
     </div>
   );
 }

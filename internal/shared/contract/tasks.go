@@ -13,14 +13,20 @@ const (
 	TaskDockerInspect  = "docker.inspect"  // container inspect (env values redacted)
 	TaskNetConnections = "net.connections" // inbound / outbound sockets with destinations
 	TaskFirewallStatus = "firewall.status" // UFW status, default policies and rules
-	TaskK8sList        = "k8s.list"        // object names of a kind (cluster collector)
+	TaskK8sList        = "k8s.list"        // objects of a kind with kind-specific columns
 	TaskK8sGet         = "k8s.get"         // one object as YAML (Secrets refused)
+	TaskK8sResources   = "k8s.resources"   // API resource types the agent can browse (discovery)
+	TaskK8sLogs        = "k8s.logs"        // on-demand container logs (tail / previous instance)
 
 	TaskFirewallRule  = "firewall.rule"  // write: add / delete a UFW rule
 	TaskFirewallState = "firewall.state" // write: enable / disable / reload UFW
 	TaskK8sEvict      = "k8s.evict"      // write: evict a pod (Eviction API)
 	TaskK8sApply      = "k8s.apply"      // write: server-side apply YAML (dry-run supported)
 	TaskK8sRestart    = "k8s.restart"    // write: rollout restart of a workload
+	TaskK8sDelete     = "k8s.delete"     // write: delete an object (propagation policy, dry-run)
+	TaskK8sScale      = "k8s.scale"      // write: set replicas of a deployment / statefulset / replicaset
+	TaskK8sNode       = "k8s.node"       // write: cordon / uncordon / drain a node
+	TaskK8sCronJob    = "k8s.cronjob"    // write: trigger / suspend / resume a CronJob
 )
 
 // Action groups enabled with agent.yaml actions.allow.
@@ -36,11 +42,16 @@ var WriteTasks = map[string]string{
 	TaskK8sEvict:      ActionGroupKubernetes,
 	TaskK8sApply:      ActionGroupKubernetes,
 	TaskK8sRestart:    ActionGroupKubernetes,
+	TaskK8sDelete:     ActionGroupKubernetes,
+	TaskK8sScale:      ActionGroupKubernetes,
+	TaskK8sNode:       ActionGroupKubernetes,
+	TaskK8sCronJob:    ActionGroupKubernetes,
 }
 
 // ReadTasks lists the read-only tasks.
 var ReadTasks = map[string]bool{
 	TaskAgentActions: true, TaskDockerInspect: true, TaskNetConnections: true, TaskFirewallStatus: true, TaskK8sList: true, TaskK8sGet: true,
+	TaskK8sResources: true, TaskK8sLogs: true,
 }
 
 // IsWriteTask reports whether kind changes the target system.
@@ -165,20 +176,46 @@ type FirewallStateParams struct {
 
 // K8sRef identifies a Kubernetes object.
 type K8sRef struct {
-	Kind      string `json:"kind"` // pod, deployment, statefulset, daemonset, job, cronjob, service, configmap, ingress, namespace, node
+	// Kind is an alias (pod, deployment, configmap, …), a plural resource
+	// name (deployments), "resource.group" (ingressroutes.traefik.io) or a
+	// Kind (IngressRoute). Any listable API resource except Secrets.
+	Kind      string `json:"kind"`
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name,omitempty"`
+	// k8s.list only.
+	LabelSelector string `json:"label_selector,omitempty"`
+	FieldSelector string `json:"field_selector,omitempty"`
+}
+
+// K8sResourceType is one API resource type (result of k8s.resources).
+type K8sResourceType struct {
+	ID         string   `json:"id"` // value to pass as K8sRef.Kind
+	Group      string   `json:"group,omitempty"`
+	Version    string   `json:"version"`
+	Kind       string   `json:"kind"`
+	Resource   string   `json:"resource"` // plural
+	Namespaced bool     `json:"namespaced"`
+	Verbs      []string `json:"verbs"`
+	ShortNames []string `json:"short_names,omitempty"`
+	Category   string   `json:"category"` // workloads, network, config, storage, access, cluster, custom
 }
 
 // K8sObjectSummary is one entry of k8s.list.
 type K8sObjectSummary struct {
-	Kind      string `json:"kind"`
-	Namespace string `json:"namespace,omitempty"`
-	Name      string `json:"name"`
-	Created   string `json:"created,omitempty"`
-	Status    string `json:"status,omitempty"`
-	Keys      int    `json:"keys,omitempty"` // ConfigMap data keys
-	Node      string `json:"node,omitempty"` // Pod: node it runs on
+	Kind       string            `json:"kind"`
+	APIVersion string            `json:"api_version,omitempty"`
+	Namespace  string            `json:"namespace,omitempty"`
+	Name       string            `json:"name"`
+	Created    string            `json:"created,omitempty"`
+	Status     string            `json:"status,omitempty"`
+	Keys       int               `json:"keys,omitempty"`     // ConfigMap data keys
+	Node       string            `json:"node,omitempty"`     // Pod: node it runs on
+	Ready      string            `json:"ready,omitempty"`    // "2/3" (pod containers, workload replicas)
+	Restarts   int64             `json:"restarts,omitempty"` // Pod: container restarts
+	Owner      string            `json:"owner,omitempty"`    // controller "Kind/name"
+	Labels     map[string]string `json:"labels,omitempty"`
+	// Extra holds kind-specific columns (service ports, node roles, images, …).
+	Extra map[string]string `json:"extra,omitempty"`
 }
 
 // K8sObject is the result of k8s.get / k8s.apply.
@@ -198,6 +235,82 @@ type K8sApplyParams struct {
 	Namespace string `json:"namespace,omitempty"` // default namespace for namespaced objects
 	DryRun    bool   `json:"dry_run"`
 	Force     bool   `json:"force"` // take ownership of conflicting fields
+	// Strategy: "apply" (server-side apply, default; creates or merges) or
+	// "replace" (full update like kubectl edit / replace: fields removed from
+	// the manifest are removed from the object; resourceVersion guards
+	// against concurrent changes). Redacted placeholders that were left
+	// untouched keep the live value in both strategies.
+	Strategy string `json:"strategy,omitempty"`
+}
+
+// Apply strategies.
+const (
+	K8sApplyStrategyApply   = "apply"
+	K8sApplyStrategyReplace = "replace"
+)
+
+// K8sLogsParams selects container logs (k8s.logs).
+type K8sLogsParams struct {
+	Namespace    string `json:"namespace"`
+	Name         string `json:"name"` // pod
+	Container    string `json:"container,omitempty"`
+	Previous     bool   `json:"previous,omitempty"` // previous (crashed) container instance
+	TailLines    int64  `json:"tail_lines,omitempty"`
+	SinceSeconds int64  `json:"since_seconds,omitempty"`
+}
+
+// K8sLogs is the result of k8s.logs.
+type K8sLogs struct {
+	Namespace  string   `json:"namespace"`
+	Pod        string   `json:"pod"`
+	Container  string   `json:"container"`
+	Containers []string `json:"containers"` // init containers prefixed with "init:"
+	Previous   bool     `json:"previous"`
+	Text       string   `json:"text"`
+	Truncated  bool     `json:"truncated"`
+}
+
+// K8sDeleteParams deletes one object.
+type K8sDeleteParams struct {
+	Kind        string `json:"kind"`
+	Namespace   string `json:"namespace,omitempty"`
+	Name        string `json:"name"`
+	Propagation string `json:"propagation,omitempty"` // background (default), foreground, orphan
+	GraceSecs   *int64 `json:"grace_seconds,omitempty"`
+	DryRun      bool   `json:"dry_run,omitempty"`
+}
+
+// K8sScaleParams sets the replica count of a workload.
+type K8sScaleParams struct {
+	Kind      string `json:"kind"` // deployment, statefulset, replicaset
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Replicas  int32  `json:"replicas"`
+}
+
+// K8sNodeParams cordons, uncordons or drains a node.
+type K8sNodeParams struct {
+	Name string `json:"name"`
+	Op   string `json:"op"` // cordon, uncordon, drain
+	// Drain: also evict pods without a controller (they are not recreated).
+	Force bool `json:"force,omitempty"`
+}
+
+// K8sNodeResult is the result of k8s.node.
+type K8sNodeResult struct {
+	Name    string   `json:"name"`
+	Op      string   `json:"op"`
+	Message string   `json:"message"`
+	Evicted []string `json:"evicted,omitempty"`
+	Skipped []string `json:"skipped,omitempty"`
+	Failed  []string `json:"failed,omitempty"`
+}
+
+// K8sCronJobParams triggers, suspends or resumes a CronJob.
+type K8sCronJobParams struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Op        string `json:"op"` // trigger, suspend, resume
 }
 
 // K8sApplyResult lists the applied objects.

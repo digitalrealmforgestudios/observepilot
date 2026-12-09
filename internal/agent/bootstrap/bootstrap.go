@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -415,7 +416,10 @@ func Build(ctx context.Context, cfg *configuration.Config, log *zap.Logger) (*Ag
 	remote := appcontrol.NewRemoteConfigService(log.Named("config"), client, identity, applier, filepath.Join(cfg.Agent.DataDir, "remote-config.json"))
 
 	var stream appcontrol.ControlStream = infracontrol.NewGRPCStream(log.Named("control"), tlsCfg, cfg.Platform.TLS.GRPCInsecure, version)
-	taskRunner := buildTasks(log.Named("tasks"), cfg)
+	taskRunner, k8sCap := buildTasks(log.Named("tasks"), cfg, w.k8sCluster)
+	if k8sCap != nil {
+		reporters = append(reporters, k8sCap)
+	}
 
 	up := upgrade.New(log.Named("upgrade"), cfg.Upgrade.Enabled, client, identity, httpClient, version)
 	selfStats := func() (float64, uint64) {
@@ -488,6 +492,8 @@ type wiring struct {
 	mgr    *discovery.Manager
 	sched  *collection.Scheduler
 	base   map[string]configuration.CollectorSetting
+	// k8sCluster is the Kubernetes cluster watcher when Kubernetes is wired (identity for task capability).
+	k8sCluster *k8sdisc.Cluster
 }
 
 func (w *wiring) discovery(d collector.Discovery, mc configuration.ModuleConfig) {
@@ -508,7 +514,7 @@ func (w *wiring) metric(c collector.MetricCollector, mc configuration.ModuleConf
 }
 
 func (w *wiring) kubernetes(ctx context.Context, lifecycle *[]agentruntime.LifecycleRegistration, reporters *[]collector.CapabilityReporter, cp *logging.Checkpoints, k configuration.KubernetesConfig) error {
-	cs, _, err := k8sdisc.NewClientset(k.Kubeconfig)
+	cs, restCfg, err := k8sdisc.NewClientset(k.Kubeconfig)
 	if err != nil {
 		return err
 	}
@@ -524,7 +530,19 @@ func (w *wiring) kubernetes(ctx context.Context, lifecycle *[]agentruntime.Lifec
 		}
 		scope = nodeName
 	}
+	if mode == contract.AgentModeHost && nodeName == "" {
+		// Single-agent mode: when this host is itself a node of the cluster,
+		// also collect node-level data (kubelet stats, pod log files).
+		hn, _ := os.Hostname()
+		if n, err := k8sdisc.DetectLocalNode(ctx, cs, w.cfg.Agent.Hostname, hn); err != nil {
+			w.log.Warn("kubernetes: could not detect whether this host is a node; node-level collection skipped", zap.Error(err))
+		} else if n != "" {
+			nodeName = n
+			w.log.Info("kubernetes: this host is a cluster node; collecting kubelet stats and pod logs", zap.String("node", n))
+		}
+	}
 	cluster := k8sdisc.NewCluster(cs, k.ClusterName, scope, k.ReconcileInterval)
+	w.k8sCluster = cluster
 	w.discovery(k8sdisc.NewDiscovery(cluster), configuration.ModuleConfig{Enabled: configuration.ToggleTrue, Interval: k.ReconcileInterval})
 	if mode != contract.AgentModeNode {
 		w.metric(k8scol.NewStateCollector(w.sink, cluster, k.MetricLabels), configuration.ModuleConfig{Enabled: configuration.ToggleTrue, Interval: k.Interval})
@@ -532,21 +550,37 @@ func (w *wiring) kubernetes(ctx context.Context, lifecycle *[]agentruntime.Lifec
 			cluster.OnEvent(k8scol.EventsToLogs(w.sink, cluster))
 		}
 	}
-	if mode == contract.AgentModeNode {
-		url := k.KubeletURL
-		if url == "" && os.Getenv("NODE_IP") != "" {
-			url = "https://" + os.Getenv("NODE_IP") + ":10250"
-		}
-		clusterInfo := func() (string, string) { uid, name, _ := cluster.Info(); return uid, name }
-		w.metric(k8scol.NewKubeletStats(w.sink, url, k.TokenFile, k.KubeletInsecure, clusterInfo), configuration.ModuleConfig{Enabled: configuration.ToggleTrue, Interval: k.Interval})
-		if k.Logs.Enabled() {
-			root := w.cfg.Agent.HostRoot + k.PodLogPath
-			ft := logging.NewFileTailer("kubernetes_logs", w.log.Named("pod-logs"), w.sink, cp, []logging.FileSource{k8scol.PodLogSource(root, cluster, nodeName)}, 2000)
-			*lifecycle = append(*lifecycle, agentruntime.LifecycleRegistration{Collector: ft, Kind: "log"})
-			*reporters = append(*reporters, ft)
-		}
+	if nodeName == "" {
+		return nil
 	}
-	_ = ctx
+	clusterInfo := func() (string, string) { uid, name, _ := cluster.Info(); return uid, name }
+	url := k.KubeletURL
+	if url == "" && os.Getenv("NODE_IP") != "" {
+		url = "https://" + os.Getenv("NODE_IP") + ":10250"
+	}
+	if mode == contract.AgentModeHost {
+		if url == "" {
+			url = "https://127.0.0.1:10250"
+		}
+		ks, err := k8scol.NewKubeletStatsFromREST(w.sink, url, restCfg, k.KubeletInsecure, clusterInfo)
+		if err != nil {
+			w.log.Warn("kubernetes: kubelet stats unavailable", zap.Error(err))
+		} else {
+			w.metric(ks, configuration.ModuleConfig{Enabled: configuration.ToggleTrue, Interval: k.Interval})
+		}
+	} else {
+		w.metric(k8scol.NewKubeletStats(w.sink, url, k.TokenFile, k.KubeletInsecure, clusterInfo), configuration.ModuleConfig{Enabled: configuration.ToggleTrue, Interval: k.Interval})
+	}
+	if k.Logs.Enabled() {
+		root := w.cfg.Agent.HostRoot + k.PodLogPath
+		if _, err := os.Stat(root); err != nil && mode == contract.AgentModeHost && !k.Logs.Forced() {
+			w.log.Info("kubernetes: pod log directory not found; pod log collection skipped", zap.String("path", root))
+			return nil
+		}
+		ft := logging.NewFileTailer("kubernetes_logs", w.log.Named("pod-logs"), w.sink, cp, []logging.FileSource{k8scol.PodLogSource(root, cluster, nodeName)}, 2000)
+		*lifecycle = append(*lifecycle, agentruntime.LifecycleRegistration{Collector: ft, Kind: "log"})
+		*reporters = append(*reporters, ft)
+	}
 	return nil
 }
 
@@ -592,23 +626,62 @@ func (w *wiring) integrations(st *integration.Status) {
 
 // buildTasks registers the on-demand task handlers for the agent mode.
 // Write actions stay disabled unless enabled in the local agent.yaml.
-func buildTasks(log *zap.Logger, cfg *configuration.Config) *apptasks.Runner {
+// Kubernetes tasks are served by every agent that can reach the Kubernetes
+// API except node agents (one host agent is enough to operate a cluster).
+func buildTasks(log *zap.Logger, cfg *configuration.Config, cluster *k8sdisc.Cluster) (*apptasks.Runner, collector.CapabilityReporter) {
 	r := apptasks.NewRunner(log, cfg.Agent.Mode, cfg.Actions, cfg.Actions.Enabled, cfg.Actions.Allow)
 	if cfg.Agent.Mode != contract.AgentModeCluster {
 		fw := infratasks.NewFirewall(cfg.Agent.HostRoot, cfg.Actions.Allows(contract.ActionGroupFirewall))
 		r.Register(infratasks.NewDockerInspect(cfg.Collectors.Docker.Endpoint), infratasks.NewNetConnections(), fw.Status(), fw.Rule(), fw.State())
 	}
-	if cfg.Agent.Mode == contract.AgentModeCluster {
-		restCfg, err := k8sdisc.RestConfig(cfg.Collectors.Kubernetes.Kubeconfig)
-		if err == nil {
-			if k, err := infratasks.NewKubernetes(restCfg); err == nil {
-				r.Register(k.Handlers()...)
-			} else {
-				log.Warn("kubernetes tasks unavailable", zap.Error(err))
-			}
-		} else {
+	k8sCfg := cfg.Collectors.Kubernetes
+	if cfg.Agent.Mode == contract.AgentModeNode || !k8sCfg.Enabled.Enabled() {
+		return r, nil
+	}
+	restCfg, err := k8sdisc.RestConfig(k8sCfg.Kubeconfig)
+	if err != nil {
+		if cfg.Agent.Mode == contract.AgentModeCluster {
 			log.Warn("kubernetes tasks unavailable", zap.Error(err))
 		}
+		return r, nil // host without Kubernetes credentials: nothing to report
 	}
-	return r
+	capRep := &k8sAPICapability{cluster: cluster, name: k8sCfg.ClusterName, actions: cfg.Actions.Allows(contract.ActionGroupKubernetes)}
+	k, err := infratasks.NewKubernetes(restCfg)
+	if err != nil {
+		log.Warn("kubernetes tasks unavailable", zap.Error(err))
+		capRep.err = err
+		return r, capRep
+	}
+	r.Register(k.Handlers()...)
+	return r, capRep
+}
+
+// k8sAPICapability tells the platform this agent serves Kubernetes tasks
+// and for which cluster (the dashboard routes YAML / actions by cluster).
+type k8sAPICapability struct {
+	cluster *k8sdisc.Cluster
+	name    string
+	actions bool
+	err     error
+}
+
+func (c *k8sAPICapability) Capabilities(context.Context) []collector.Capability {
+	if c.err != nil {
+		return []collector.Capability{{Name: contract.CapabilityK8sAPI, Status: contract.CapabilityError, Detail: c.err.Error()}}
+	}
+	uid, name := "", c.name
+	if c.cluster != nil {
+		if u, n, _ := c.cluster.Info(); n != "" {
+			uid, name = u, n
+		}
+	}
+	if name == "" {
+		name = "kubernetes"
+	}
+	detail := "Kubernetes API tasks for cluster " + name + " (read-only; write actions disabled in agent.yaml)"
+	if c.actions {
+		detail = "Kubernetes API tasks for cluster " + name + " (write actions enabled)"
+	}
+	return []collector.Capability{{Name: contract.CapabilityK8sAPI, Status: contract.CapabilitySupported, Detail: detail,
+		Attributes: map[string]string{"cluster_name": name, "cluster_uid": uid, "actions": strconv.FormatBool(c.actions)}}}
 }

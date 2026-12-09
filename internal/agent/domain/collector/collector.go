@@ -54,9 +54,10 @@ type LogCollector interface {
 
 // Capability describes observability coverage of a technology.
 type Capability struct {
-	Name   string
-	Status string // see contract.Capability* constants
-	Detail string
+	Name       string
+	Status     string // see contract.Capability* constants
+	Detail     string
+	Attributes map[string]string // machine-readable details (optional)
 }
 
 // CapabilityReporter is implemented by modules that can explain what they

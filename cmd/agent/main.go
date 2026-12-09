@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 
+	hostagent "github.com/digitalrealmforgestudios/observepilot/deployments/kubernetes/host-agent"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/application/configuration"
 	appcontrol "github.com/digitalrealmforgestudios/observepilot/internal/agent/application/control"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/bootstrap"
@@ -65,7 +66,7 @@ func rootCmd() *cobra.Command {
 		Short: "Run the agent in the foreground or under the service manager",
 		RunE:  func(cmd *cobra.Command, args []string) error { return runAgent(configFile) },
 	})
-	root.AddCommand(versionCmd(), enrollCmd(&configFile), discoverCmd(&configFile), statusCmd(&configFile), serviceCmd(&configFile), configCmd(&configFile))
+	root.AddCommand(versionCmd(), enrollCmd(&configFile), discoverCmd(&configFile), statusCmd(&configFile), serviceCmd(&configFile), configCmd(&configFile), kubernetesCmd())
 	return root
 }
 
@@ -293,4 +294,26 @@ func mustTempDir() string {
 		panic(err)
 	}
 	return d
+}
+
+// kubernetesCmd prints the Kubernetes RBAC manifests of the single host agent
+// (read-only, plus the opt-in write role with --operate).
+func kubernetesCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "kubernetes", Short: "Kubernetes helpers for the host agent (single-agent mode)"}
+	var operate bool
+	rbac := &cobra.Command{
+		Use:   "rbac",
+		Short: "Print the RBAC manifests for kubectl apply -f - (read-only; --operate adds write actions)",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			out := hostagent.RBAC
+			if operate {
+				out += "\n---\n" + hostagent.Operate
+			}
+			_, err := fmt.Fprint(cmd.OutOrStdout(), out)
+			return err
+		},
+	}
+	rbac.Flags().BoolVar(&operate, "operate", false, "include the opt-in write role (create / edit / delete / scale / drain …)")
+	cmd.AddCommand(rbac)
+	return cmd
 }

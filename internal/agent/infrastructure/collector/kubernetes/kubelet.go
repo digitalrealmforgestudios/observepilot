@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/client-go/rest"
+
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/domain/collector"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/domain/resource"
 	"github.com/digitalrealmforgestudios/observepilot/internal/agent/domain/telemetry"
@@ -24,6 +26,7 @@ type KubeletStats struct {
 	sink      telemetry.Sink
 	url       string
 	tokenFile string
+	token     func() string // overrides tokenFile (host mode: kubeconfig credentials)
 	client    *http.Client
 	cluster   func() (uid, name string)
 	start     time.Time
@@ -33,6 +36,35 @@ type KubeletStats struct {
 func NewKubeletStats(sink telemetry.Sink, url, tokenFile string, insecure bool, cluster func() (string, string)) *KubeletStats {
 	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure, MinVersion: tls.VersionTLS12}} //nolint:gosec // kubelet serving certs are frequently self-signed; opt-in
 	return &KubeletStats{sink: sink, url: strings.TrimRight(url, "/"), tokenFile: tokenFile, client: &http.Client{Transport: tr, Timeout: 15 * time.Second}, cluster: cluster, start: time.Now()}
+}
+
+// NewKubeletStatsFromREST creates the collector for a host-mode agent that
+// reaches the local kubelet with its kubeconfig credentials (bearer token or
+// client certificate). The kubelet authorizes /stats with nodes/stats.
+func NewKubeletStatsFromREST(sink telemetry.Sink, url string, cfg *rest.Config, insecure bool, cluster func() (string, string)) (*KubeletStats, error) {
+	tlsCfg, err := rest.TLSConfigFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if tlsCfg == nil {
+		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	tlsCfg = tlsCfg.Clone()
+	tlsCfg.ServerName = ""               // the kubelet serving certificate is not the API server's
+	tlsCfg.InsecureSkipVerify = insecure //nolint:gosec // kubelet serving certs are frequently self-signed; opt-in
+	tr := &http.Transport{TLSClientConfig: tlsCfg}
+	token := func() string {
+		if cfg.BearerToken != "" {
+			return cfg.BearerToken
+		}
+		if cfg.BearerTokenFile != "" {
+			if b, err := os.ReadFile(cfg.BearerTokenFile); err == nil {
+				return strings.TrimSpace(string(b))
+			}
+		}
+		return ""
+	}
+	return &KubeletStats{sink: sink, url: strings.TrimRight(url, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 15 * time.Second}, cluster: cluster, start: time.Now()}, nil
 }
 
 // Name implements MetricCollector.
@@ -90,7 +122,11 @@ func (k *KubeletStats) Collect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if tok, err := os.ReadFile(k.tokenFile); err == nil {
+	if k.token != nil {
+		if tok := k.token(); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	} else if tok, err := os.ReadFile(k.tokenFile); err == nil {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
 	}
 	resp, err := k.client.Do(req)

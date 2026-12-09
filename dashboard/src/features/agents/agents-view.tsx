@@ -223,8 +223,16 @@ function Install() {
       { title: "Verify", cmd: "Get-Service observepilot-agent" },
     ],
     kubernetes: [
-      { title: "Node DaemonSet + cluster collector (read-only RBAC)", cmd: "git clone https://github.com/digitalrealmforgestudios/observepilot.git && cd observepilot\n# put two enrollment tokens and the platform URL into deployments/kubernetes/agent/config.yaml\nkubectl apply -k deployments/kubernetes/agent" },
-      { title: "Verify", cmd: "kubectl -n observepilot get pods" },
+      {
+        title: "Recommended · single host agent on the node (kubernetes profile: read-only RBAC + kubeconfig, kubelet stats, pod logs)",
+        cmd: `curl -fsSL ${apiUrl}/install-agent.sh | \\\n  sudo OBSERVEPILOT_URL=${apiUrl} OBSERVEPILOT_ENROLLMENT_TOKEN=${t} OBSERVEPILOT_PROFILES=kubernetes OBSERVEPILOT_SKIP_SIGNATURE=1 sh`,
+      },
+      {
+        title: "Same, with write actions from the dashboard (apply / edit / delete / scale / evict / drain — operate RBAC, Secrets never touched)",
+        cmd: `curl -fsSL ${apiUrl}/install-agent.sh | \\\n  sudo OBSERVEPILOT_URL=${apiUrl} OBSERVEPILOT_ENROLLMENT_TOKEN=${t} OBSERVEPILOT_PROFILES=kubernetes OBSERVEPILOT_K8S_ACTIONS=1 OBSERVEPILOT_SKIP_SIGNATURE=1 sh`,
+      },
+      { title: "Verify", cmd: "systemctl status observepilot-agent --no-pager\njournalctl -u observepilot-agent -n 100 --no-pager | grep -i kube" },
+      { title: "Alternative for large multi-node clusters · node DaemonSet + cluster collector", cmd: "git clone https://github.com/digitalrealmforgestudios/observepilot.git && cd observepilot\n# put two enrollment tokens and the platform URL into deployments/kubernetes/agent/config.yaml\nkubectl apply -k deployments/kubernetes/agent\nkubectl -n observepilot get pods" },
     ],
   };
   return (

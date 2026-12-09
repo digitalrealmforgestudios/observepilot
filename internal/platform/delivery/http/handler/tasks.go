@@ -26,34 +26,43 @@ func (h *Handler) ServerTask(c echo.Context) error {
 	return c.JSONBlob(http.StatusOK, out)
 }
 
-// ClusterCollector is one Kubernetes cluster collector agent.
+// ClusterCollector is one agent connected to the Kubernetes API: a host
+// agent with Kubernetes credentials or an in-cluster collector.
 type ClusterCollector struct {
-	AgentID  string `json:"agent_id"`
-	Hostname string `json:"hostname"`
-	Status   string `json:"status"`
-	Version  string `json:"version"`
+	AgentID     string `json:"agent_id"`
+	Hostname    string `json:"hostname"`
+	Status      string `json:"status"`
+	Version     string `json:"version"`
+	Mode        string `json:"mode"`
+	ClusterName string `json:"cluster_name,omitempty"`
+	ClusterUID  string `json:"cluster_uid,omitempty"`
+	Actions     bool   `json:"actions"` // Kubernetes write actions enabled on the agent
 }
 
-// KubernetesCollectors handles GET /api/v1/kubernetes/collectors.
+// KubernetesCollectors handles GET /api/v1/kubernetes/collectors — every
+// agent that can serve Kubernetes tasks (YAML, logs, actions).
 func (h *Handler) KubernetesCollectors(c echo.Context) error {
 	scope, err := request.Scope(c, h.Store)
 	if err != nil {
 		return response.Error(c, err)
 	}
-	agents, err := h.Tasks.ClusterCollectors(c.Request().Context(), scope.OrganizationID, scope.ProjectID)
+	agents, err := h.Tasks.K8sAgents(c.Request().Context(), scope.OrganizationID, scope.ProjectID)
 	if err != nil {
 		return response.Error(c, err)
 	}
 	now := h.Now()
 	out := make([]ClusterCollector, 0, len(agents))
-	for _, a := range agents {
-		out = append(out, ClusterCollector{AgentID: a.ID, Hostname: a.Hostname, Status: a.Status(now), Version: a.Version})
+	for _, k := range agents {
+		a := k.Agent
+		out = append(out, ClusterCollector{AgentID: a.ID, Hostname: a.Hostname, Status: a.Status(now), Version: a.Version, Mode: a.Mode,
+			ClusterName: k.ClusterName, ClusterUID: k.ClusterUID, Actions: k.Actions})
 	}
 	return c.JSON(http.StatusOK, out)
 }
 
-// KubernetesTask handles POST /api/v1/kubernetes/tasks?agent_id= — runs a
-// Kubernetes task (list, get YAML, evict, apply, restart) on a cluster collector.
+// KubernetesTask handles POST /api/v1/kubernetes/tasks?agent_id=&cluster= —
+// runs a Kubernetes task (list, YAML, logs, apply, delete, scale, evict,
+// restart, node and CronJob operations) on an agent connected to the cluster.
 func (h *Handler) KubernetesTask(c echo.Context) error {
 	scope, err := request.Scope(c, h.Store)
 	if err != nil {
@@ -63,7 +72,7 @@ func (h *Handler) KubernetesTask(c echo.Context) error {
 	if err := c.Bind(&in); err != nil || in.Kind == "" {
 		return response.Error(c, domain.ErrInvalid)
 	}
-	out, err := h.Tasks.RunOnCluster(c.Request().Context(), scope.OrganizationID, scope.ProjectID, c.QueryParam("agent_id"), in)
+	out, err := h.Tasks.RunOnCluster(c.Request().Context(), scope.OrganizationID, scope.ProjectID, c.QueryParam("agent_id"), c.QueryParam("cluster"), in)
 	if err != nil {
 		return response.Error(c, err)
 	}

@@ -78,7 +78,14 @@ type Capability struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"`
+	// Attributes carry machine-readable details (e.g. the Kubernetes cluster
+	// an agent can operate on).
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
+
+// CapabilityK8sAPI is reported by every agent that serves Kubernetes tasks
+// (k8s.*), whatever its mode. Attributes: cluster_name, cluster_uid, actions.
+const CapabilityK8sAPI = "kubernetes_api"
 
 // AgentStats is the agent self-monitoring snapshot (AGENTS.md §20.2).
 type AgentStats struct {

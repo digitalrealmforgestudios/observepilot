@@ -8,9 +8,9 @@ outbound control stream (gRPC). No inbound port is opened on the server.
 | Container inspect (env / labels / args redacted) | read | host, node | `docker` capability profile |
 | Network connections (inbound / outbound, destinations, owning process) | read | host, node | none (`full-host` profile shows processes of other users) |
 | Firewall status and rules (UFW) | read | host, node | `firewall` profile (`CAP_DAC_READ_SEARCH`) |
-| Kubernetes object list / YAML (ConfigMaps redacted, **Secrets never**) | read | cluster | default read-only RBAC |
+| Kubernetes resource types, object list (kind-specific columns), YAML (ConfigMaps / env redacted, **Secrets never**), container logs (incl. previous instance) | read | host (`kubernetes` profile), cluster | default read-only RBAC |
 | Add / delete UFW rule, enable / disable / reload UFW | **write** | host, node | `actions.allow: [firewall]` + `firewall-admin` profile |
-| Evict pod, server-side apply YAML (dry-run first), rollout restart | **write** | cluster | `actions.allow: [kubernetes]` + `rbac-actions.yaml` |
+| Create / apply YAML (server-side apply), edit (replace with conflict check), delete (propagation, dry-run), scale, rollout restart, evict pod, cordon / uncordon / drain node, trigger / suspend / resume CronJob | **write** | host (`kubernetes` profile), cluster | `actions.allow: [kubernetes]` + operate RBAC (`OBSERVEPILOT_K8S_ACTIONS=1`, or `rbac-actions.yaml` for the cluster collector) |
 
 ## Security model
 
@@ -69,6 +69,25 @@ Read-only rule listing only needs the `firewall` profile.
 
 ## Enable Kubernetes actions
 
+Host agent (single-agent mode) — re-run the installer on the node:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/digitalrealmforgestudios/observepilot/main/packaging/linux/install-agent.sh | \
+  sudo OBSERVEPILOT_K8S_ACTIONS=1 OBSERVEPILOT_SKIP_SIGNATURE=1 sh
+```
+
+It binds `observepilot-agent-operate` (`deployments/kubernetes/host-agent/rbac-operate.yaml`)
+and sets `OBSERVEPILOT_ACTIONS_ENABLED=true` / `OBSERVEPILOT_ACTIONS_ALLOW=kubernetes`
+in `/etc/systemd/system/observepilot-agent.service.d/kubernetes.conf` (local
+configuration only: the platform cannot enable actions remotely). Re-run
+without `OBSERVEPILOT_K8S_ACTIONS` to go back to read-only.
+
+Editing an object whose YAML was shown with redacted values (`••••••••`)
+keeps the live value for every placeholder left untouched; protected
+namespaces (`default`, `kube-*`, `observepilot`) cannot be deleted.
+
+Cluster collector Deployment:
+
 ```bash
 kubectl apply -f deployments/kubernetes/agent/rbac-actions.yaml
 # cluster.yaml in the observepilot-agent ConfigMap:
@@ -82,8 +101,17 @@ kubectl -n observepilot rollout restart deployment/observepilot-cluster-collecto
 
 ```
 POST /api/v1/servers/{id}/tasks          {"kind": "firewall.status"}
-POST /api/v1/kubernetes/tasks?agent_id=   {"kind": "k8s.get", "params": {"kind": "deployment", "namespace": "prod", "name": "web"}}
-GET  /api/v1/kubernetes/collectors
+POST /api/v1/kubernetes/tasks?agent_id=&cluster=   {"kind": "k8s.get", "params": {"kind": "deployment", "namespace": "prod", "name": "web"}}
+GET  /api/v1/kubernetes/collectors       # every agent connected to the Kubernetes API (host or cluster mode)
+```
+
+Kubernetes task kinds: `k8s.resources`, `k8s.list`, `k8s.get`, `k8s.logs`
+(read); `k8s.apply` (`strategy: apply | replace`), `k8s.delete`, `k8s.scale`,
+`k8s.restart`, `k8s.evict`, `k8s.node` (`cordon | uncordon | drain`),
+`k8s.cronjob` (`trigger | suspend | resume`) (write). Payloads:
+`internal/shared/contract/tasks.go`.
+
+```
 ```
 
 Errors: `403` (missing `infra:operate`, or actions disabled on the agent),

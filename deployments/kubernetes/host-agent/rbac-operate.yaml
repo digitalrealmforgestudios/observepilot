@@ -1,0 +1,83 @@
+# OPT-IN write permissions for the single host agent (rbac.yaml first).
+#
+# Lets operators with the infra:operate permission (organization admins /
+# owners) create, edit, apply, delete and scale objects, roll out restarts,
+# evict pods, cordon / drain nodes and trigger CronJobs from the dashboard.
+# The agent must ALSO allow it locally — install-agent.sh does both with
+# OBSERVEPILOT_K8S_ACTIONS=1 (agent: actions.enabled + actions.allow: [kubernetes]).
+#
+# Every action is recorded in the platform audit log. Secrets are excluded on
+# purpose: ObservePilot never reads or writes them (the agent refuses them
+# even if RBAC allowed it). Not cluster-admin: no Secrets, no exec / attach /
+# port-forward, no impersonation, no escalate / bind (RBAC objects can only
+# grant permissions this account already holds).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: observepilot-agent-operate
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources:
+      - services
+      - configmaps
+      - serviceaccounts
+      - persistentvolumeclaims
+      - persistentvolumes
+      - endpoints
+      - limitranges
+      - resourcequotas
+      - replicationcontrollers
+      - namespaces
+      - events
+    verbs: ["create", "update", "patch", "delete"]
+  # cordon / uncordon (spec.unschedulable)
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["patch", "update"]
+  - apiGroups:
+      - apps
+      - batch
+      - autoscaling
+      - policy
+      - networking.k8s.io
+      - storage.k8s.io
+      - scheduling.k8s.io
+      - discovery.k8s.io
+      - coordination.k8s.io
+      - rbac.authorization.k8s.io
+      - apiextensions.k8s.io
+      - admissionregistration.k8s.io
+      - helm.cattle.io
+      - k3s.cattle.io
+      - traefik.io
+      - traefik.containo.us
+      - gateway.networking.k8s.io
+      - cert-manager.io
+      - acme.cert-manager.io
+      - monitoring.coreos.com
+      - snapshot.storage.k8s.io
+      - metallb.io
+      - longhorn.io
+      - argoproj.io
+      - keda.sh
+    resources: ["*"]
+    verbs: ["create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: observepilot-agent-operate
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: observepilot-agent-operate
+subjects:
+  - kind: ServiceAccount
+    name: observepilot-agent
+    namespace: observepilot

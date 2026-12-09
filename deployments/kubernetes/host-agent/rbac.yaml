@@ -1,0 +1,110 @@
+# Single-agent Kubernetes access for a HOST agent (systemd), AGENTS.md §6.5.
+#
+# One ObservePilot agent installed on a cluster node (k3s, kubeadm, RKE2,
+# MicroK8s…) observes the whole cluster and serves the dashboard's resource
+# browser, YAML and logs — no DaemonSet or cluster collector Deployment.
+#
+# install-agent.sh applies this file automatically with the `kubernetes`
+# profile (auto-detected) and writes /etc/observepilot/kubeconfig for the
+# token below. Manual use:
+#
+#   kubectl apply -f deployments/kubernetes/host-agent/rbac.yaml
+#   # optional write actions (dashboard edit / apply / delete / scale / drain …):
+#   kubectl apply -f deployments/kubernetes/host-agent/rbac-operate.yaml
+#
+# Read access = the built-in `view` role (namespaced objects, pod logs, no
+# Secrets) + cluster-scoped reads + kubelet stats. Never cluster-admin;
+# Secrets are neither readable here nor by the agent (it refuses them).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observepilot
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: observepilot-agent
+  namespace: observepilot
+---
+# Long-lived token for the host agent's kubeconfig. Rotate by deleting this
+# Secret and re-running the installer (or re-applying this file).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: observepilot-agent-token
+  namespace: observepilot
+  annotations:
+    kubernetes.io/service-account.name: observepilot-agent
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: observepilot-agent-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: observepilot-agent
+    namespace: observepilot
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: observepilot-agent-read
+rules:
+  # Cluster-scoped and namespaced objects not covered by `view` (no Secrets).
+  - apiGroups: [""]
+    resources: ["nodes", "persistentvolumes", "namespaces", "events", "limitranges", "resourcequotas", "componentstatuses"]
+    verbs: ["get", "list", "watch"]
+  # Kubelet Summary API on the local node (pod / container CPU and memory).
+  - apiGroups: [""]
+    resources: ["nodes/stats", "nodes/metrics"]
+    verbs: ["get"]
+  - apiGroups:
+      - storage.k8s.io
+      - rbac.authorization.k8s.io
+      - apiextensions.k8s.io
+      - scheduling.k8s.io
+      - node.k8s.io
+      - admissionregistration.k8s.io
+      - coordination.k8s.io
+      - certificates.k8s.io
+      - apiregistration.k8s.io
+      - flowcontrol.apiserver.k8s.io
+      - discovery.k8s.io
+      - events.k8s.io
+      - networking.k8s.io
+      - policy
+      - metrics.k8s.io
+      # Common add-on / CRD groups (k3s, ingress, certificates, monitoring, storage).
+      - helm.cattle.io
+      - k3s.cattle.io
+      - traefik.io
+      - traefik.containo.us
+      - gateway.networking.k8s.io
+      - cert-manager.io
+      - acme.cert-manager.io
+      - monitoring.coreos.com
+      - snapshot.storage.k8s.io
+      - metallb.io
+      - longhorn.io
+      - argoproj.io
+      - keda.sh
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: observepilot-agent-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: observepilot-agent-read
+subjects:
+  - kind: ServiceAccount
+    name: observepilot-agent
+    namespace: observepilot
