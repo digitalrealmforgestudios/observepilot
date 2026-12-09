@@ -139,7 +139,9 @@ export function AssistantProvider({ children }: { children: React.ReactNode }) {
 
 function Conversation({ turns, enabled, loading, onAsk }: { turns: Turn[]; enabled?: boolean; loading: boolean; onAsk: (q: string) => void }) {
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [turns]);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [turns]);
   if (!loading && !enabled) {
     return (
       <div className="flex-1 space-y-3 overflow-y-auto p-4 text-sm">

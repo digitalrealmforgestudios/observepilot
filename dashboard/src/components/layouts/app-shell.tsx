@@ -119,7 +119,9 @@ function Shell({ children }: { children: React.ReactNode }) {
       /* ignore */
     }
   }, []);
-  useEffect(() => setMobileOpen(false), [path]);
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [path]);
 
   // The terminal dock is rendered by TerminalDockProvider, outside this shell's
   // DOM subtree, so the sidebar width is published on <html> for it to inherit.

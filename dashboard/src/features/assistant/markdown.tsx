@@ -95,7 +95,8 @@ export function Markdown({ text }: { text: string }) {
     if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
       const ordered = /^\s*\d+\./.test(line);
       const items: string[] = [];
-      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ""));
+      const item = ordered ? /^\s*\d+\.\s+/ : /^\s*[-*]\s+/;
+      while (i < lines.length && item.test(lines[i])) items.push(lines[i++].replace(item, ""));
       const List = ordered ? "ol" : "ul";
       blocks.push(
         <List key={key++} className={`my-1.5 space-y-0.5 pl-5 ${ordered ? "list-decimal" : "list-disc"}`}>

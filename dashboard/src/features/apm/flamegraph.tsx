@@ -42,7 +42,9 @@ export function Flamegraph({ model, selected, highlight, critical, onSelect, max
   }, [model]);
   const height = RULER_H + rows.length * ROW_H + 4;
 
-  useEffect(() => setView([0, model.durationNs]), [model]);
+  useEffect(() => {
+    setView([0, model.durationNs]);
+  }, [model]);
 
   useEffect(() => {
     const el = wrapRef.current;

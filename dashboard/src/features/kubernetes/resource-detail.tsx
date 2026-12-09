@@ -208,7 +208,9 @@ function EditYaml({ original, namespace, onApplied }: { original: string; namesp
   const [result, setResult] = useState<K8sApplyResult>();
   const [confirm, setConfirm] = useState(false);
   const act = useClusterAction<K8sApplyResult>(access.agentId, access.cluster);
-  useEffect(() => setText(original), [original]);
+  useEffect(() => {
+    setText(original);
+  }, [original]);
   const changed = text !== original;
   const send = (dryRun: boolean) =>
     act.mutate(
