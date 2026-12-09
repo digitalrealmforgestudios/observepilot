@@ -376,4 +376,31 @@ export interface ClusterCollector {
   cluster_uid?: string;
   /** Kubernetes write actions enabled on this agent. */
   actions?: boolean;
+  /** Secret access enabled on this agent (actions.allow: kubernetes-secrets). */
+  secrets?: boolean;
+}
+
+/** One key of a ConfigMap / Secret (k8s.data.get, k8s.secret.get). */
+export interface K8sDataEntry {
+  key: string;
+  /** Text, or base64 when `binary`. */
+  value?: string;
+  binary?: boolean;
+  size: number;
+  /** Secret value not returned (reveal with k8s.secret.get). */
+  hidden?: boolean;
+  /** Value replaced by the redaction placeholder. */
+  redacted?: boolean;
+}
+
+export interface K8sData {
+  kind: "configmap" | "secret" | string;
+  namespace: string;
+  name: string;
+  type?: string;
+  immutable?: boolean;
+  resource_version: string;
+  entries?: K8sDataEntry[] | null;
+  dry_run?: boolean;
+  message?: string;
 }

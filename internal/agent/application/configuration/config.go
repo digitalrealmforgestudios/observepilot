@@ -366,9 +366,9 @@ func (c *Config) Validate() error {
 	}
 	for _, g := range c.Actions.Allow {
 		switch g {
-		case contract.ActionGroupFirewall, contract.ActionGroupKubernetes, "*":
+		case contract.ActionGroupFirewall, contract.ActionGroupKubernetes, contract.ActionGroupKubernetesSecrets, "*":
 		default:
-			return fmt.Errorf("actions.allow: unknown action group %q (firewall, kubernetes)", g)
+			return fmt.Errorf("actions.allow: unknown action group %q (firewall, kubernetes, kubernetes-secrets)", g)
 		}
 	}
 	if c.Buffer.MaxBytes < 1<<20 {

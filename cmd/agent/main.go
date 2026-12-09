@@ -300,7 +300,7 @@ func mustTempDir() string {
 // (read-only, plus the opt-in write role with --operate).
 func kubernetesCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "kubernetes", Short: "Kubernetes helpers for the host agent (single-agent mode)"}
-	var operate bool
+	var operate, secrets bool
 	rbac := &cobra.Command{
 		Use:   "rbac",
 		Short: "Print the RBAC manifests for kubectl apply -f - (read-only; --operate adds write actions)",
@@ -309,11 +309,18 @@ func kubernetesCmd() *cobra.Command {
 			if operate {
 				out += "\n---\n" + hostagent.Operate
 			}
+			if secrets {
+				out += "\n---\n" + hostagent.Secrets
+				if operate {
+					out += "\n---\n" + hostagent.SecretsOperate
+				}
+			}
 			_, err := fmt.Fprint(cmd.OutOrStdout(), out)
 			return err
 		},
 	}
 	rbac.Flags().BoolVar(&operate, "operate", false, "include the opt-in write role (create / edit / delete / scale / drain …)")
+	rbac.Flags().BoolVar(&secrets, "secrets", false, "include the opt-in Secret access (read; with --operate also write)")
 	cmd.AddCommand(rbac)
 	return cmd
 }

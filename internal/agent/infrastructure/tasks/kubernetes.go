@@ -27,12 +27,13 @@ import (
 const FieldManager = "observepilot"
 
 // aliases are short names the dashboard uses for common kinds; any other
-// listable API resource is resolved through API discovery. Secrets are
-// deliberately unreachable (see resolveKind).
+// listable API resource is resolved through API discovery. Secrets are only
+// reachable when the agent allows "kubernetes-secrets" (see resolveKind).
 var aliases = map[string]schema.GroupVersionResource{
 	"pod":                      {Version: "v1", Resource: "pods"},
 	"service":                  {Version: "v1", Resource: "services"},
 	"configmap":                {Version: "v1", Resource: "configmaps"},
+	"secret":                   {Version: "v1", Resource: "secrets"},
 	"namespace":                {Version: "v1", Resource: "namespaces"},
 	"node":                     {Version: "v1", Resource: "nodes"},
 	"persistentvolumeclaim":    {Version: "v1", Resource: "persistentvolumeclaims"},
@@ -79,6 +80,15 @@ type Kubernetes struct {
 	dyn    dynamic.Interface
 	mapper meta.ResettableRESTMapper
 	disco  discovery.CachedDiscoveryInterface // nil in tests: aliases only
+	// secrets allows reading and changing Secrets (local opt-in:
+	// actions.allow: [kubernetes-secrets]). Off: Secrets are unreachable.
+	secrets bool
+}
+
+// EnableSecrets allows Secret access (local opt-in, "kubernetes-secrets").
+func (k *Kubernetes) EnableSecrets(on bool) *Kubernetes {
+	k.secrets = on
+	return k
 }
 
 // NewKubernetes builds the handlers from a REST config.
@@ -107,8 +117,8 @@ func NewKubernetesWith(cs kubernetes.Interface, dyn dynamic.Interface, mapper me
 // Handlers returns every Kubernetes task handler.
 func (k *Kubernetes) Handlers() []apptasks.Handler {
 	return []apptasks.Handler{
-		k8sList{k}, k8sGet{k}, k8sResources{k}, k8sLogs{k},
-		k8sEvict{k}, k8sApply{k}, k8sRestart{k}, k8sDelete{k}, k8sScale{k}, k8sNode{k}, k8sCronJob{k},
+		k8sList{k}, k8sGet{k}, k8sResources{k}, k8sLogs{k}, k8sDataGet{k}, k8sSecretGet{k},
+		k8sEvict{k}, k8sApply{k}, k8sRestart{k}, k8sDelete{k}, k8sScale{k}, k8sNode{k}, k8sCronJob{k}, k8sData{k},
 	}
 }
 
@@ -123,6 +133,9 @@ type k8sDelete struct{ k *Kubernetes }
 type k8sScale struct{ k *Kubernetes }
 type k8sNode struct{ k *Kubernetes }
 type k8sCronJob struct{ k *Kubernetes }
+type k8sData struct{ k *Kubernetes }
+type k8sDataGet struct{ k *Kubernetes }
+type k8sSecretGet struct{ k *Kubernetes }
 
 func (k8sList) Kind() string      { return contract.TaskK8sList }
 func (k8sGet) Kind() string       { return contract.TaskK8sGet }
@@ -135,6 +148,9 @@ func (k8sDelete) Kind() string    { return contract.TaskK8sDelete }
 func (k8sScale) Kind() string     { return contract.TaskK8sScale }
 func (k8sNode) Kind() string      { return contract.TaskK8sNode }
 func (k8sCronJob) Kind() string   { return contract.TaskK8sCronJob }
+func (k8sData) Kind() string      { return contract.TaskK8sData }
+func (k8sDataGet) Kind() string   { return contract.TaskK8sDataGet }
+func (k8sSecretGet) Kind() string { return contract.TaskK8sSecretGet }
 
 // resolved is a kind resolved to an API resource.
 type resolved struct {
@@ -143,7 +159,8 @@ type resolved struct {
 	namespaced bool
 }
 
-var errSecrets = apptasks.Errorf(contract.TaskCodeForbidden, "Secrets are never read or written by ObservePilot")
+var errSecrets = apptasks.Errorf(contract.TaskCodeForbidden,
+	"Secrets are disabled on this agent: enable them locally with actions.allow: [kubernetes-secrets] (installer: OBSERVEPILOT_K8S_SECRETS=1) and the Secret RBAC")
 
 func isSecret(gvr schema.GroupVersionResource) bool {
 	return gvr.Group == "" && gvr.Resource == "secrets"
@@ -170,7 +187,7 @@ func (k *Kubernetes) resolveKind(kind string) (resolved, error) {
 	if k0 == "" {
 		return resolved{}, apptasks.Errorf(contract.TaskCodeInvalid, "kind is required")
 	}
-	if k0 == "secret" || k0 == "secrets" || k0 == "secrets.v1" {
+	if (k0 == "secret" || k0 == "secrets" || k0 == "secrets.v1") && !k.secrets {
 		return resolved{}, errSecrets
 	}
 	if a, ok := aliasFor(k0); ok {
@@ -184,7 +201,7 @@ func (k *Kubernetes) resolveKind(kind string) (resolved, error) {
 	}
 	if k.disco != nil {
 		if r, ok := k.discover(k0); ok {
-			if isSecret(r.gvr) {
+			if isSecret(r.gvr) && !k.secrets {
 				return resolved{}, errSecrets
 			}
 			return r, nil
@@ -219,6 +236,9 @@ func (k *Kubernetes) apiResources() []contract.K8sResourceType {
 	if k.disco == nil {
 		out := make([]contract.K8sResourceType, 0, len(aliases))
 		for a, gvr := range aliases {
+			if isSecret(gvr) && !k.secrets {
+				continue
+			}
 			out = append(out, contract.K8sResourceType{ID: a, Group: gvr.Group, Version: gvr.Version, Resource: gvr.Resource, Kind: a, Namespaced: !clusterScoped[a],
 				Verbs: []string{"get", "list"}, Category: category(gvr.Group, gvr.Resource)})
 		}
@@ -243,7 +263,7 @@ func (k *Kubernetes) apiResources() []contract.K8sResourceType {
 				continue
 			}
 			gvr := gv.WithResource(r.Name)
-			if isSecret(gvr) {
+			if isSecret(gvr) && !k.secrets {
 				continue
 			}
 			id := byGR[gvr.GroupResource()]
@@ -401,6 +421,17 @@ func clean(o *unstructured.Unstructured) int {
 		o.SetAnnotations(ann)
 	}
 	n := 0
+	if o.GetKind() == "Secret" && o.GetAPIVersion() == "v1" {
+		for _, field := range []string{"data", "stringData"} {
+			if data, ok, _ := unstructured.NestedMap(o.Object, field); ok {
+				for key := range data {
+					data[key] = apptasks.Redacted
+					n++
+				}
+				_ = unstructured.SetNestedMap(o.Object, data, field)
+			}
+		}
+	}
 	if o.GetKind() == "ConfigMap" {
 		if data, ok, _ := unstructured.NestedStringMap(o.Object, "data"); ok {
 			n += apptasks.RedactMap(data)

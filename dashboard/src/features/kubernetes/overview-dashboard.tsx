@@ -153,6 +153,9 @@ function RatioGauge({ title, num, den, unit, description, thresholds }: { title:
   const b = useLast(den);
   const ratio = a.value !== undefined && b.value ? a.value / b.value : undefined;
   const fmt = formatterFor(unit);
+  // Thresholds are absolute ratios (1 = 100%); the gauge expects fractions of its scale.
+  const abs = thresholds ?? { warn: 0.75, crit: 0.9 };
+  const max = Math.max(1, Math.ceil((ratio ?? 0) * 4) / 4);
   return (
     <Panel title={title} description={description} error={a.error || b.error}>
       {a.loading || b.loading ? (
@@ -161,7 +164,7 @@ function RatioGauge({ title, num, den, unit, description, thresholds }: { title:
         <NoData height={140} />
       ) : (
         <>
-          <Gauge value={ratio} max={Math.max(1, Math.ceil(ratio * 4) / 4)} unit="percent" thresholds={thresholds ?? { warn: 0.75, crit: 0.9 }} height={140} />
+          <Gauge value={ratio} max={max} unit="percent" thresholds={{ warn: abs.warn / max, crit: abs.crit / max }} height={140} />
           <div className="-mt-3 text-center text-xs text-muted-foreground">
             {fmt(a.value ?? 0)} of {fmt(b.value ?? 0)}
           </div>

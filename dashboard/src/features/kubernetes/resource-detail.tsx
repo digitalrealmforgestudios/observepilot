@@ -1,18 +1,19 @@
 "use client";
 
 // Detail of one Kubernetes object: overview, YAML, edit (diff → server-side
-// dry-run → replace), ConfigMap data editor, pod logs and related events,
+// dry-run → replace), ConfigMap / Secret key-value data editor, pod logs and related events,
 // plus the write actions for its kind.
 
 import { useEffect, useMemo, useState } from "react";
-import { Box, CalendarClock, FileCode2, FileDiff, Info, KeyRound, Layers, Minus, Play, Plus, ScrollText, Upload } from "lucide-react";
+import { Box, CalendarClock, FileCode2, FileDiff, Info, KeyRound, Layers, Play, ScrollText, Upload } from "lucide-react";
 import { CodeEditor, CodeView, DiffView } from "@/components/code/code-view";
-import { Badge, Button, ConfirmDialog, DefinitionList, EmptyState, ErrorBox, Input, Modal, Skeleton, Tabs, Textarea } from "@/components/ui";
+import { Badge, Button, ConfirmDialog, DefinitionList, EmptyState, ErrorBox, Modal, Skeleton, Tabs } from "@/components/ui";
 import { useClusterAction, useClusterTask } from "@/lib/api/tasks";
-import { cn, formatDuration, timeAgo } from "@/lib/utils";
+import { formatDuration, timeAgo } from "@/lib/utils";
 import type { K8sApplyResult, K8sObject, K8sObjectSummary } from "@/types/api";
 import { ActionsHint, ApplyResultView, ObjectActions, REDACTED } from "./actions";
 import { useK8s } from "./context";
+import { DataEditor } from "./data-editor";
 import { PodLogs } from "./logs";
 import { kindKey } from "./templates";
 
@@ -23,14 +24,15 @@ export function ResourceDetail({ obj, onClose, initialTab }: { obj: K8sObjectSum
   const k = kindKey(obj.kind);
   const ref = { kind: obj.kind, namespace: obj.namespace, name: obj.name };
   const q = useClusterTask<K8sObject>("k8s.get", ref, { agentId: access.agentId, cluster: access.cluster, enabled: !!access.agent });
-  const [tab, setTab] = useState<DetailTab>(initialTab ?? (k === "pod" ? "logs" : "overview"));
+  const hasData = (k === "configmap" || k === "secret") && !!obj.namespace;
+  const [tab, setTab] = useState<DetailTab>(initialTab ?? (k === "pod" ? "logs" : hasData ? "data" : "overview"));
   const [done, setDone] = useState<string>();
 
   const tabs: { id: DetailTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: "overview", label: "Overview", icon: Info },
     { id: "yaml", label: "YAML", icon: FileCode2 },
   ];
-  if (k === "configmap") tabs.push({ id: "data", label: "Data", icon: KeyRound });
+  if (hasData) tabs.splice(1, 0, { id: "data", label: "Data", icon: KeyRound });
   if (access.writable) tabs.push({ id: "edit", label: "Edit YAML", icon: FileDiff });
   if (k === "pod") tabs.push({ id: "logs", label: "Logs", icon: ScrollText });
   tabs.push({ id: "events", label: "Events", icon: CalendarClock });
@@ -75,6 +77,8 @@ export function ResourceDetail({ obj, onClose, initialTab }: { obj: K8sObjectSum
         <PodLogs namespace={obj.namespace} pod={obj.name} />
       ) : tab === "events" ? (
         <ObjectEvents obj={obj} />
+      ) : tab === "data" && hasData ? (
+        <DataEditor kind={k as "configmap" | "secret"} namespace={obj.namespace!} name={obj.name} />
       ) : tab === "overview" ? (
         <Overview obj={obj} yaml={q.data?.yaml} />
       ) : q.isLoading ? (
@@ -85,12 +89,11 @@ export function ResourceDetail({ obj, onClose, initialTab }: { obj: K8sObjectSum
         <>
           {!!q.data?.redacted && (
             <div className="mb-2 flex items-center gap-1.5 text-xs text-warning">
-              <KeyRound className="h-3.5 w-3.5" /> {q.data.redacted} sensitive value(s) redacted by the agent. Left untouched, they keep their live value when you apply. Secrets are never shown.
+              <KeyRound className="h-3.5 w-3.5" /> {q.data.redacted} sensitive value(s) redacted by the agent. Left untouched, they keep their live value when you apply. Use the Data tab to view and edit values key by key.
             </div>
           )}
           {tab === "yaml" && <CodeView code={q.data?.yaml ?? ""} filename={`${k}-${obj.name}.yaml`} height={560} />}
           {tab === "edit" && q.data && <EditYaml original={q.data.yaml} namespace={obj.namespace} onApplied={() => q.refetch()} />}
-          {tab === "data" && q.data && <ConfigMapData yaml={q.data.yaml} namespace={obj.namespace} writable={access.writable} onApplied={() => q.refetch()} />}
         </>
       )}
     </Modal>
@@ -261,159 +264,6 @@ function EditYaml({ original, namespace, onApplied }: { original: string; namesp
           The object is replaced with this manifest (fields you removed are removed). If someone changed it meanwhile, the apply fails instead of overwriting their change. The change is
           recorded in the audit log.
         </p>
-      </ConfirmDialog>
-    </div>
-  );
-}
-
-// ── ConfigMap data editor ───────────────────────────────────────────────
-
-/** Extracts ConfigMap `data` entries from YAML (block scalars supported). */
-export function parseConfigMapData(yaml: string): [string, string][] {
-  const lines = yaml.split("\n");
-  const start = lines.findIndex((l) => /^data:\s*$/.test(l));
-  if (start < 0) return [];
-  const out: [string, string][] = [];
-  let i = start + 1;
-  while (i < lines.length && (/^\s/.test(lines[i]) || lines[i] === "")) {
-    const m = /^ {2}([^:\s][^:]*|"[^"]*"|'[^']*'):\s?(.*)$/.exec(lines[i]);
-    if (!m) {
-      i++;
-      continue;
-    }
-    const key = m[1].replace(/^["']|["']$/g, "");
-    let val = m[2];
-    if (/^[|>][-+]?$/.test(val)) {
-      const keep = val.endsWith("+");
-      const strip = val.endsWith("-");
-      const body: string[] = [];
-      i++;
-      while (i < lines.length && (lines[i].startsWith("    ") || lines[i] === "")) {
-        body.push(lines[i].slice(4));
-        i++;
-      }
-      let text = body.join("\n").replace(/\n+$/, "");
-      if (!strip) text += "\n";
-      if (keep) text = body.join("\n");
-      out.push([key, text]);
-      continue;
-    }
-    if (val.startsWith('"')) {
-      try {
-        val = JSON.parse(val);
-      } catch {
-        val = val.slice(1, -1);
-      }
-    } else val = val.replace(/^'|'$/g, "").replace(/''/g, "'");
-    out.push([key, val]);
-    i++;
-  }
-  return out;
-}
-
-const PLAIN_KEY = /^[A-Za-z0-9._-]+$/;
-
-function yamlValue(v: string): string {
-  if (v.includes("\n") && !/^\s/.test(v) && !/\n\n$/.test(v) && !/[ \t]\n/.test(v)) {
-    const chomp = v.endsWith("\n") ? "" : "-";
-    const body = (v.endsWith("\n") ? v.slice(0, -1) : v)
-      .split("\n")
-      .map((l) => (l ? `    ${l}` : ""))
-      .join("\n");
-    return `|${chomp}\n${body}`;
-  }
-  return JSON.stringify(v);
-}
-
-/** Replaces the top-level `data:` block of a ConfigMap manifest. */
-export function withConfigMapData(yaml: string, rows: [string, string][]): string {
-  const lines = yaml.replace(/\n$/, "").split("\n");
-  const block = rows.length ? ["data:", ...rows.map(([k, v]) => `  ${PLAIN_KEY.test(k) ? k : JSON.stringify(k)}: ${yamlValue(v)}`)] : [];
-  const start = lines.findIndex((l) => /^data:/.test(l));
-  if (start >= 0) {
-    let end = start + 1;
-    while (end < lines.length && (/^\s/.test(lines[end]) || lines[end] === "")) end++;
-    lines.splice(start, end - start, ...block);
-  } else {
-    const at = lines.findIndex((l) => /^kind:/.test(l));
-    lines.splice(at < 0 ? lines.length : at, 0, ...block);
-  }
-  return lines.join("\n") + "\n";
-}
-
-function ConfigMapData({ yaml, namespace, writable, onApplied }: { yaml: string; namespace?: string; writable: boolean; onApplied: () => void }) {
-  const { access } = useK8s();
-  const initial = useMemo(() => parseConfigMapData(yaml), [yaml]);
-  const [rows, setRows] = useState<[string, string][]>(initial);
-  const [result, setResult] = useState<K8sApplyResult>();
-  const [confirm, setConfirm] = useState(false);
-  const act = useClusterAction<K8sApplyResult>(access.agentId, access.cluster);
-  useEffect(() => setRows(initial), [initial]);
-  const next = useMemo(() => withConfigMapData(yaml, rows), [yaml, rows]);
-  const changed = JSON.stringify(rows) !== JSON.stringify(initial);
-  const dupes = new Set(rows.map(([k]) => k)).size !== rows.length || rows.some(([k]) => !k.trim());
-  const set = (i: number, k: string, v: string) => {
-    setRows((r) => r.map((x, j) => (j === i ? [k, v] : x)));
-    setResult(undefined);
-  };
-  const send = (dryRun: boolean) =>
-    act.mutate(
-      { kind: "k8s.apply", params: { yaml: next, namespace, dry_run: dryRun, strategy: "replace" } },
-      {
-        onSuccess: (r) => {
-          setResult(r);
-          setConfirm(false);
-          if (!dryRun) onApplied();
-        },
-      },
-    );
-  if (!writable) {
-    return (
-      <div className="space-y-2">
-        {!rows.length && <p className="text-sm text-muted-foreground">No data keys.</p>}
-        {rows.map(([k, v]) => (
-          <div key={k} className="overflow-hidden rounded-lg border border-border">
-            <div className="border-b bg-panel-2 px-3 py-1.5 font-mono text-xs text-[#8AB8FF]">{k}</div>
-            <pre className={cn("max-h-64 overflow-auto whitespace-pre-wrap break-all bg-[#0b0d12] px-3 py-2 font-mono text-[12px] text-[#c9d1d9]", v.includes(REDACTED) && "text-warning")}>{v}</pre>
-          </div>
-        ))}
-      </div>
-    );
-  }
-  return (
-    <div className="space-y-3">
-      {rows.map(([k, v], i) => (
-        <div key={i} className="overflow-hidden rounded-lg border border-border">
-          <div className="flex items-center gap-2 border-b bg-panel-2 px-2 py-1.5">
-            <Input value={k} onChange={(e) => set(i, e.target.value, v)} className="h-7 max-w-sm font-mono text-xs" placeholder="key" />
-            {v.includes(REDACTED) && <Badge tone="warning">redacted — kept unless replaced</Badge>}
-            <button onClick={() => (setRows((r) => r.filter((_, j) => j !== i)), setResult(undefined))} className="ml-auto rounded p-1 text-muted-foreground hover:bg-muted hover:text-danger" aria-label="Remove key">
-              <Minus className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <Textarea value={v} onChange={(e) => set(i, k, e.target.value)} rows={Math.min(14, Math.max(2, v.split("\n").length))} className="rounded-none border-0 bg-[#0b0d12] text-[12px] text-[#c9d1d9]" />
-        </div>
-      ))}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" onClick={() => setRows((r) => [...r, [`key${r.length + 1}`, ""]])}>
-          <Plus className="h-3.5 w-3.5" /> Add key
-        </Button>
-        <Button variant="outline" size="sm" onClick={() => send(true)} disabled={act.isPending || !changed || dupes}>
-          <Play className="h-3.5 w-3.5" /> Dry-run
-        </Button>
-        <Button size="sm" onClick={() => setConfirm(true)} disabled={act.isPending || !result?.dry_run || dupes}>
-          <Upload className="h-3.5 w-3.5" /> Save ConfigMap
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => (setRows(initial), setResult(undefined))} disabled={!changed}>
-          Reset
-        </Button>
-        {dupes && <span className="text-xs text-danger">Keys must be unique and non-empty.</span>}
-        {act.error && <ErrorBox error={act.error} className="w-full" />}
-      </div>
-      {changed && <DiffView before={yaml} after={next} height={260} />}
-      {result && <ApplyResultView result={result} />}
-      <ConfirmDialog open={confirm} onClose={() => setConfirm(false)} onConfirm={() => send(false)} title="Save ConfigMap" confirmLabel="Save" danger={false} busy={act.isPending}>
-        <p>Pods read ConfigMap changes only after a restart (env vars) or after the kubelet sync period (mounted files). Consider a rollout restart of the workloads that use it.</p>
       </ConfirmDialog>
     </div>
   );

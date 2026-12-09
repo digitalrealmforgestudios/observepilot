@@ -6,7 +6,7 @@
 
 import { useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { RefreshCw, Search, ShipWheel, Tag } from "lucide-react";
+import { Lock, RefreshCw, Search, ShipWheel, Tag } from "lucide-react";
 import { DataTable } from "@/components/tables/data-table";
 import { Button, EmptyState, ErrorBox, Input, Select, Skeleton } from "@/components/ui";
 import { useClusterTask } from "@/lib/api/tasks";
@@ -40,7 +40,9 @@ export function ResourceBrowser({ initialKind = "deployment", nodeName }: { init
   const opts = { agentId: access.agentId, cluster: access.cluster, enabled };
 
   const resources = useClusterTask<K8sResourceType[]>("k8s.resources", {}, { ...opts, staleTime: 5 * 60_000 });
-  const types = resources.data?.length ? resources.data : FALLBACK_RESOURCES;
+  // Secrets are listed only when the agent allows them (local opt-in); otherwise
+  // the sidebar shows a disabled entry explaining how to enable them.
+  const types = (resources.data?.length ? resources.data : FALLBACK_RESOURCES).filter((t) => access.secrets || !isSecretType(t));
   const current = types.find((t) => t.id === kind) ?? FALLBACK_RESOURCES.find((t) => t.id === kind);
   const namespaced = current?.namespaced ?? true;
   const ns = namespaced ? (singleNamespace(vars) ?? "") : "";
@@ -63,7 +65,7 @@ export function ResourceBrowser({ initialKind = "deployment", nodeName }: { init
     <div className="space-y-3">
       <ActionsHint />
       <div className="grid gap-3 lg:grid-cols-[230px_1fr]">
-        <KindSidebar types={types} kind={kind} onKind={(k) => (setKind(k), setSelected(undefined))} filter={filter} setFilter={setFilter} error={!!resources.error} />
+        <KindSidebar types={types} kind={kind} onKind={(k) => (setKind(k), setSelected(undefined))} filter={filter} setFilter={setFilter} error={!!resources.error} secretsOff={!access.secrets} />
         <div className="min-w-0 space-y-3">
           <div className="panel flex flex-wrap items-center gap-2 p-2.5">
             <div className="mr-2 text-sm font-semibold">{current?.kind ?? kind}</div>
@@ -114,7 +116,26 @@ export function ResourceBrowser({ initialKind = "deployment", nodeName }: { init
   );
 }
 
-function KindSidebar({ types, kind, onKind, filter, setFilter, error }: { types: K8sResourceType[]; kind: string; onKind: (k: string) => void; filter: string; setFilter: (v: string) => void; error: boolean }) {
+const isSecretType = (t: K8sResourceType) => !t.group && t.resource === "secrets";
+
+function KindSidebar({
+  types,
+  kind,
+  onKind,
+  filter,
+  setFilter,
+  error,
+  secretsOff,
+}: {
+  types: K8sResourceType[];
+  kind: string;
+  onKind: (k: string) => void;
+  filter: string;
+  setFilter: (v: string) => void;
+  error: boolean;
+  secretsOff: boolean;
+}) {
+  const [secretHelp, setSecretHelp] = useState(false);
   const groups = useMemo(() => {
     const f = filter.toLowerCase();
     const shown = types.filter((t) => t.verbs.includes("list") && (!f || t.kind.toLowerCase().includes(f) || t.resource.includes(f) || t.short_names?.some((s) => s === f) || (t.group ?? "").includes(f)));
@@ -147,6 +168,24 @@ function KindSidebar({ types, kind, onKind, filter, setFilter, error }: { types:
                 {cat === "custom" && t.group && <span className="ml-auto truncate text-[10px] text-muted-foreground">{t.group}</span>}
               </button>
             ))}
+            {cat === "config" && secretsOff && (!filter || "secrets".includes(filter.toLowerCase())) && (
+              <>
+                <button
+                  onClick={() => setSecretHelp((v) => !v)}
+                  title="Secrets are disabled on this agent"
+                  className="flex w-full items-center gap-1.5 truncate rounded px-2 py-1 text-left text-xs text-muted-foreground/70 hover:bg-muted"
+                >
+                  <Lock className="h-3 w-3" />
+                  <span className="truncate">Secret</span>
+                  <span className="ml-auto text-[10px]">disabled</span>
+                </button>
+                {secretHelp && (
+                  <p className="mx-2 mb-1 rounded bg-panel-2 px-2 py-1.5 text-[11px] leading-snug text-muted-foreground">
+                    Secrets are off on this agent (local opt-in). Re-run the installer with <code className="font-mono">OBSERVEPILOT_K8S_ACTIONS=1 OBSERVEPILOT_K8S_SECRETS=1</code> to list, view and edit them here.
+                  </p>
+                )}
+              </>
+            )}
           </div>
         ))}
       </nav>
@@ -186,7 +225,7 @@ function columnsFor(kind: string, rows: K8sObjectSummary[], namespaced: boolean)
         return <span className={cn("tabular-nums", v > 0 && "text-warning", v > 5 && "text-danger")}>{v}</span>;
       },
     });
-  if (k === "configmap" || has("keys")) cols.push({ header: "Keys", accessorKey: "keys" });
+  if (k === "configmap" || k === "secret" || has("keys")) cols.push({ header: "Keys", accessorKey: "keys" });
   if (k === "pod" || has("node")) cols.push({ header: "Node", accessorKey: "node", cell: (c) => <span className="text-xs">{String(c.getValue() ?? "—")}</span> });
   if (has("owner")) cols.push({ header: "Controlled by", accessorKey: "owner", cell: (c) => <span className="text-xs text-muted-foreground">{String(c.getValue() ?? "—")}</span> });
   for (const x of extraKeys) {

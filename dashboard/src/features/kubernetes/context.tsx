@@ -33,6 +33,10 @@ export interface K8sAccess {
   canOperate: boolean;
   /** Write actions possible: admin/owner role and actions enabled on the agent. */
   writable: boolean;
+  /** Secrets reachable on the agent (local opt-in "kubernetes-secrets"). */
+  secrets: boolean;
+  /** Can reveal Secret values: admin/owner role and Secrets enabled on the agent. */
+  canRevealSecrets: boolean;
   setAgentOverride: (id?: string) => void;
 }
 
@@ -133,7 +137,9 @@ function useAccess(cluster: string): K8sAccess {
   // Prefer an agent with write actions enabled, so the same agent serves reads and writes.
   const agent = online.find((c) => c.agent_id === override) ?? candidates.find((c) => c.actions) ?? candidates[0] ?? (cluster ? undefined : online[0]);
   const acts = useClusterTask<AgentActions>("agent.actions", {}, { enabled: !!agent, agentId: agent?.agent_id, staleTime: 60_000 });
-  const allowed = acts.data ? acts.data.enabled && acts.data.allowed.includes("kubernetes") : !!agent?.actions;
+  const allows = (g: string) => !!acts.data?.enabled && (acts.data.allowed.includes(g) || acts.data.allowed.includes("*"));
+  const allowed = acts.data ? allows("kubernetes") : !!agent?.actions;
+  const secrets = acts.data ? allows("kubernetes-secrets") : !!agent?.secrets;
   return {
     collectors: all,
     online,
@@ -145,6 +151,8 @@ function useAccess(cluster: string): K8sAccess {
     actions: acts.data,
     canOperate,
     writable: canOperate && allowed,
+    secrets,
+    canRevealSecrets: canOperate && secrets,
     setAgentOverride,
   };
 }

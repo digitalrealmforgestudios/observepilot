@@ -395,7 +395,8 @@ ServiceAccount (no cluster-admin, no Secrets) and its kubeconfig, and the one ag
 whole cluster: inventory, state metrics, events, pod / container CPU and memory from the local
 kubelet, pod logs and the dashboard's resource browser (YAML, logs). Add `OBSERVEPILOT_K8S_ACTIONS=1`
 to allow create / edit / apply / delete / scale / restart / evict / drain from the dashboard
-(audited) — see [capability profiles](docs/agent/capability-profiles.md).
+(audited), and `OBSERVEPILOT_K8S_SECRETS=1` to also list, reveal and edit Secrets (key-value editor,
+audited without values) — see [capability profiles](docs/agent/capability-profiles.md).
 
 **Multi-node alternative:** node agent DaemonSet (with the OTLP receiver on host ports 4317/4318) + cluster collector Deployment with
 read-only RBAC:

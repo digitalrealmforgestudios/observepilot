@@ -39,6 +39,25 @@ export function Gauge({
 }) {
   const fmt = useMemo(() => formatterFor(unit), [unit]);
   const color = thresholdColor(value, { warn: thresholds.warn * max, crit: thresholds.crit * max });
+  // Threshold bands are fractions of the arc. Clamp them to [0, 1] and drop
+  // zero-length bands: ECharts draws an empty band as a filled disc in the
+  // middle of the gauge.
+  const bands = useMemo(() => {
+    const clamp = (v: number) => Math.min(1, Math.max(0, v));
+    const warn = clamp(thresholds.warn);
+    const crit = Math.max(warn, clamp(thresholds.crit));
+    const out: [number, string][] = [];
+    let prev = 0;
+    for (const [stop, col] of [
+      [warn, "track"],
+      [crit, "rgba(255,152,48,0.28)"],
+      [1, "rgba(242,73,92,0.32)"],
+    ] as [number, string][]) {
+      if (stop > prev) out.push([stop, col]);
+      prev = Math.max(prev, stop);
+    }
+    return out;
+  }, [thresholds.warn, thresholds.crit]);
   const ref = useEChart(
     (c) => ({
       backgroundColor: "transparent",
@@ -58,11 +77,7 @@ export function Gauge({
             roundCap: true,
             lineStyle: {
               width: 10,
-              color: [
-                [thresholds.warn, c.grid.replace(/[\d.]+\)$/, "0.22)")],
-                [thresholds.crit, "rgba(255,152,48,0.28)"],
-                [1, "rgba(242,73,92,0.32)"],
-              ],
+              color: bands.map(([stop, col]) => [stop, col === "track" ? c.grid.replace(/[\d.]+\)$/, "0.22)") : col]),
             },
           },
           pointer: { show: false },
@@ -83,7 +98,7 @@ export function Gauge({
         },
       ],
     }),
-    [value, max, color, label, fmt, thresholds.warn, thresholds.crit],
+    [value, max, color, label, fmt, bands],
     { height },
   );
   return <div ref={ref} style={{ height, width: "100%" }} />;

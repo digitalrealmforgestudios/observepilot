@@ -74,8 +74,8 @@ func (h k8sApply) Run(ctx context.Context, params json.RawMessage) (any, error) 
 		return nil, apptasks.Errorf(contract.TaskCodeInvalid, "at most 50 objects per apply")
 	}
 	for _, d := range docs {
-		if strings.EqualFold(d.GetKind(), "Secret") && (d.GetAPIVersion() == "v1" || d.GetAPIVersion() == "") {
-			return nil, apptasks.Errorf(contract.TaskCodeForbidden, "Secrets cannot be applied through ObservePilot (keep them out of the platform and audit log)")
+		if strings.EqualFold(d.GetKind(), "Secret") && d.GetAPIVersion() == "v1" && !h.k.secrets {
+			return nil, errSecrets
 		}
 		if d.GetName() == "" && d.GetGenerateName() == "" {
 			return nil, apptasks.Errorf(contract.TaskCodeInvalid, "%s without metadata.name", d.GetKind())
@@ -156,7 +156,7 @@ func (k *Kubernetes) forObject(d *unstructured.Unstructured, defaultNS string) (
 			return nil, apptasks.Errorf(contract.TaskCodeInvalid, "unknown kind %s: %v", gvk, err)
 		}
 	}
-	if isSecret(m.Resource) {
+	if isSecret(m.Resource) && !k.secrets {
 		return nil, errSecrets
 	}
 	if m.Scope.Name() != meta.RESTScopeNameNamespace {

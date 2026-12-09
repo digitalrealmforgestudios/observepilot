@@ -17,6 +17,7 @@ const (
 	TaskK8sGet         = "k8s.get"         // one object as YAML (Secrets refused)
 	TaskK8sResources   = "k8s.resources"   // API resource types the agent can browse (discovery)
 	TaskK8sLogs        = "k8s.logs"        // on-demand container logs (tail / previous instance)
+	TaskK8sDataGet     = "k8s.data.get"    // ConfigMap / Secret keys (ConfigMap values redacted by key, Secret values hidden)
 
 	TaskFirewallRule  = "firewall.rule"  // write: add / delete a UFW rule
 	TaskFirewallState = "firewall.state" // write: enable / disable / reload UFW
@@ -27,12 +28,20 @@ const (
 	TaskK8sScale      = "k8s.scale"      // write: set replicas of a deployment / statefulset / replicaset
 	TaskK8sNode       = "k8s.node"       // write: cordon / uncordon / drain a node
 	TaskK8sCronJob    = "k8s.cronjob"    // write: trigger / suspend / resume a CronJob
+	TaskK8sData       = "k8s.data"       // write: set / delete keys of a ConfigMap or Secret
+	// TaskK8sSecretGet reveals decoded Secret values. It changes nothing but
+	// is privileged like a write task: operate permission, audited (without
+	// the values) and only on agents that allow "kubernetes-secrets" locally.
+	TaskK8sSecretGet = "k8s.secret.get"
 )
 
 // Action groups enabled with agent.yaml actions.allow.
 const (
 	ActionGroupFirewall   = "firewall"
 	ActionGroupKubernetes = "kubernetes"
+	// ActionGroupKubernetesSecrets lets the agent read and change Kubernetes
+	// Secrets (opt-in, separate from "kubernetes").
+	ActionGroupKubernetesSecrets = "kubernetes-secrets"
 )
 
 // WriteTasks maps every write task to its action group.
@@ -46,12 +55,14 @@ var WriteTasks = map[string]string{
 	TaskK8sScale:      ActionGroupKubernetes,
 	TaskK8sNode:       ActionGroupKubernetes,
 	TaskK8sCronJob:    ActionGroupKubernetes,
+	TaskK8sData:       ActionGroupKubernetes,
+	TaskK8sSecretGet:  ActionGroupKubernetesSecrets,
 }
 
 // ReadTasks lists the read-only tasks.
 var ReadTasks = map[string]bool{
 	TaskAgentActions: true, TaskDockerInspect: true, TaskNetConnections: true, TaskFirewallStatus: true, TaskK8sList: true, TaskK8sGet: true,
-	TaskK8sResources: true, TaskK8sLogs: true,
+	TaskK8sResources: true, TaskK8sLogs: true, TaskK8sDataGet: true,
 }
 
 // IsWriteTask reports whether kind changes the target system.
@@ -304,6 +315,44 @@ type K8sNodeResult struct {
 	Evicted []string `json:"evicted,omitempty"`
 	Skipped []string `json:"skipped,omitempty"`
 	Failed  []string `json:"failed,omitempty"`
+}
+
+// K8sDataParams changes keys of a ConfigMap or Secret (k8s.data). Keys not
+// mentioned keep their current value, so hidden or redacted values never
+// have to travel back to the agent.
+type K8sDataParams struct {
+	Kind      string            `json:"kind"` // configmap, secret
+	Namespace string            `json:"namespace"`
+	Name      string            `json:"name"`
+	Set       map[string]string `json:"set,omitempty"`        // text values (Secret: plain text, encoded by the agent)
+	SetBinary map[string]string `json:"set_binary,omitempty"` // base64 values (ConfigMap binaryData, raw Secret bytes)
+	Delete    []string          `json:"delete,omitempty"`
+	// ResourceVersion, when set, refuses the change if the object changed since it was read.
+	ResourceVersion string `json:"resource_version,omitempty"`
+	DryRun          bool   `json:"dry_run,omitempty"`
+}
+
+// K8sDataEntry is one key of a ConfigMap or Secret.
+type K8sDataEntry struct {
+	Key      string `json:"key"`
+	Value    string `json:"value,omitempty"` // text, or base64 when Binary
+	Binary   bool   `json:"binary,omitempty"`
+	Size     int    `json:"size"`               // bytes
+	Hidden   bool   `json:"hidden,omitempty"`   // value not returned (Secret without k8s.secret.get)
+	Redacted bool   `json:"redacted,omitempty"` // value replaced by the redaction placeholder
+}
+
+// K8sData is the result of k8s.data.get, k8s.secret.get and k8s.data.
+type K8sData struct {
+	Kind            string         `json:"kind"`
+	Namespace       string         `json:"namespace"`
+	Name            string         `json:"name"`
+	Type            string         `json:"type,omitempty"` // Secret type
+	Immutable       bool           `json:"immutable,omitempty"`
+	ResourceVersion string         `json:"resource_version"`
+	Entries         []K8sDataEntry `json:"entries"`
+	DryRun          bool           `json:"dry_run,omitempty"`
+	Message         string         `json:"message,omitempty"`
 }
 
 // K8sCronJobParams triggers, suspends or resumes a CronJob.

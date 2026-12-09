@@ -140,6 +140,20 @@ func summarizeObject(kind string, o *unstructured.Unstructured) contract.K8sObje
 		if f.boolean("immutable") {
 			set("immutable", "true")
 		}
+	case "Secret":
+		data, _, _ := unstructured.NestedMap(o.Object, "data")
+		s.Keys = len(data)
+		s.Status = f.str("type")
+		keys := make([]string, 0, len(data))
+		for k := range data {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		set("type", f.str("type"))
+		set("keys", strings.Join(keys, ", "))
+		if f.boolean("immutable") {
+			set("immutable", "true")
+		}
 	case "PersistentVolumeClaim":
 		s.Status = f.str("status", "phase")
 		set("volume", f.str("spec", "volumeName"))

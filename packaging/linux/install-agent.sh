@@ -14,6 +14,8 @@
 #                                  (default: auto-detect docker and kubernetes; see docs/agent/capability-profiles.md)
 #   OBSERVEPILOT_K8S_ACTIONS       set to 1 to allow Kubernetes write actions from the dashboard
 #                                  (edit / apply / delete / scale / restart / evict / drain); default read-only
+#   OBSERVEPILOT_K8S_SECRETS       set to 1 to allow Kubernetes Secrets in the dashboard (list, reveal values;
+#                                  edit with OBSERVEPILOT_K8S_ACTIONS=1). Default: Secrets unreachable
 #   OBSERVEPILOT_K8S_CLUSTER_NAME  cluster name shown in the dashboard (default: first control-plane node)
 #   OBSERVEPILOT_SKIP_SIGNATURE    set to 1 to skip cosign verification when cosign is unavailable
 set -eu
@@ -181,14 +183,16 @@ k8s_detect() {
 # it. The node's admin kubeconfig is never handed to the agent.
 k8s_setup() {
   k8s_detect || { log "kubernetes profile: no reachable cluster admin kubeconfig on this host; skipped"; return 0; }
-  if [ "${OBSERVEPILOT_K8S_ACTIONS:-0}" = "1" ]; then
-    "$BIN" kubernetes rbac --operate | $KC apply -f - >/dev/null || die "kubernetes profile: applying RBAC failed"
-    log "Kubernetes RBAC applied: read + operate (dashboard write actions)"
-  else
-    "$BIN" kubernetes rbac | $KC apply -f - >/dev/null || die "kubernetes profile: applying RBAC failed"
-    $KC delete clusterrolebinding observepilot-agent-operate --ignore-not-found >/dev/null 2>&1 || true
-    log "Kubernetes RBAC applied: read-only (set OBSERVEPILOT_K8S_ACTIONS=1 for write actions)"
-  fi
+  K8S_ACTIONS="${OBSERVEPILOT_K8S_ACTIONS:-0}"; K8S_SECRETS="${OBSERVEPILOT_K8S_SECRETS:-0}"
+  RBAC_FLAGS=""
+  [ "$K8S_ACTIONS" = "1" ] && RBAC_FLAGS="--operate"
+  [ "$K8S_SECRETS" = "1" ] && RBAC_FLAGS="$RBAC_FLAGS --secrets"
+  # shellcheck disable=SC2086
+  "$BIN" kubernetes rbac $RBAC_FLAGS | $KC apply -f - >/dev/null || die "kubernetes profile: applying RBAC failed"
+  # Revoke what is no longer requested.
+  [ "$K8S_ACTIONS" = "1" ] || $KC delete clusterrolebinding observepilot-agent-operate observepilot-agent-secrets-operate --ignore-not-found >/dev/null 2>&1 || true
+  [ "$K8S_SECRETS" = "1" ] || $KC delete clusterrolebinding observepilot-agent-secrets observepilot-agent-secrets-operate --ignore-not-found >/dev/null 2>&1 || true
+  log "Kubernetes RBAC applied: read$([ "$K8S_ACTIONS" = "1" ] && echo " + operate")$([ "$K8S_SECRETS" = "1" ] && echo " + secrets")"
   i=0; K8S_TOKEN=""
   while [ $i -lt 30 ]; do
     K8S_TOKEN=$($KC -n observepilot get secret observepilot-agent-token -o jsonpath='{.data.token}' 2>/dev/null || true)
@@ -234,9 +238,11 @@ KUBECONFIG_EOF
     printf 'Environment=OBSERVEPILOT_COLLECTORS_KUBERNETES_CLUSTER_NAME=%s\n' "$K8S_NAME"
     # read pod log files (/var/log/pods, root 0640) for container logs
     printf 'AmbientCapabilities=CAP_DAC_READ_SEARCH\n'
-    if [ "${OBSERVEPILOT_K8S_ACTIONS:-0}" = "1" ]; then
-      ALLOW=kubernetes
-      case ",$PROFILES," in *,firewall-admin,*) ALLOW="firewall,kubernetes" ;; esac
+    ALLOW=""
+    [ "$K8S_ACTIONS" = "1" ] && ALLOW="kubernetes"
+    [ "$K8S_SECRETS" = "1" ] && ALLOW="${ALLOW:+$ALLOW,}kubernetes-secrets"
+    if [ -n "$ALLOW" ]; then
+      case ",$PROFILES," in *,firewall-admin,*) ALLOW="firewall,$ALLOW" ;; esac
       printf 'Environment=OBSERVEPILOT_ACTIONS_ENABLED=true\n'
       printf 'Environment=OBSERVEPILOT_ACTIONS_ALLOW=%s\n' "$ALLOW"
     fi

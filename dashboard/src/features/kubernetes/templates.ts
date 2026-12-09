@@ -94,6 +94,21 @@ data:
 `,
   },
   {
+    id: "secret",
+    label: "Secret",
+    yaml: (ns) => `apiVersion: v1
+kind: Secret
+metadata:
+  name: app-secret
+  namespace: ${ns}
+type: Opaque
+# stringData takes plain text; the API server stores it base64-encoded in data.
+stringData:
+  DATABASE_URL: postgres://app:change-me@db:5432/app
+  API_TOKEN: change-me
+`,
+  },
+  {
     id: "ingress",
     label: "Ingress",
     yaml: (ns) => `apiVersion: networking.k8s.io/v1
@@ -258,6 +273,7 @@ export const FALLBACK_RESOURCES: K8sResourceType[] = [
   t("service", "Service", "services", "network"),
   t("ingress", "Ingress", "ingresses", "network", true, "networking.k8s.io"),
   t("configmap", "ConfigMap", "configmaps", "config"),
+  t("secret", "Secret", "secrets", "config"),
   t("serviceaccount", "ServiceAccount", "serviceaccounts", "access"),
   t("persistentvolumeclaim", "PersistentVolumeClaim", "persistentvolumeclaims", "storage"),
   t("namespace", "Namespace", "namespaces", "cluster", false),

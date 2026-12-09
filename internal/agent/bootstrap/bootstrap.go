@@ -645,14 +645,15 @@ func buildTasks(log *zap.Logger, cfg *configuration.Config, cluster *k8sdisc.Clu
 		}
 		return r, nil // host without Kubernetes credentials: nothing to report
 	}
-	capRep := &k8sAPICapability{cluster: cluster, name: k8sCfg.ClusterName, actions: cfg.Actions.Allows(contract.ActionGroupKubernetes)}
+	secrets := cfg.Actions.Allows(contract.ActionGroupKubernetesSecrets)
+	capRep := &k8sAPICapability{cluster: cluster, name: k8sCfg.ClusterName, actions: cfg.Actions.Allows(contract.ActionGroupKubernetes), secrets: secrets}
 	k, err := infratasks.NewKubernetes(restCfg)
 	if err != nil {
 		log.Warn("kubernetes tasks unavailable", zap.Error(err))
 		capRep.err = err
 		return r, capRep
 	}
-	r.Register(k.Handlers()...)
+	r.Register(k.EnableSecrets(secrets).Handlers()...)
 	return r, capRep
 }
 
@@ -662,6 +663,7 @@ type k8sAPICapability struct {
 	cluster *k8sdisc.Cluster
 	name    string
 	actions bool
+	secrets bool
 	err     error
 }
 
@@ -683,5 +685,5 @@ func (c *k8sAPICapability) Capabilities(context.Context) []collector.Capability 
 		detail = "Kubernetes API tasks for cluster " + name + " (write actions enabled)"
 	}
 	return []collector.Capability{{Name: contract.CapabilityK8sAPI, Status: contract.CapabilitySupported, Detail: detail,
-		Attributes: map[string]string{"cluster_name": name, "cluster_uid": uid, "actions": strconv.FormatBool(c.actions)}}}
+		Attributes: map[string]string{"cluster_name": name, "cluster_uid": uid, "actions": strconv.FormatBool(c.actions), "secrets": strconv.FormatBool(c.secrets)}}}
 }

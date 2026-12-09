@@ -33,7 +33,8 @@ export function ActionsHint({ compact }: { compact?: boolean }) {
     <Hint>
       Write actions (create / edit / delete / scale / evict / drain) are disabled on agent <span className="font-mono">{access.agent.hostname}</span>. Re-run the installer with{" "}
       <code className="font-mono">OBSERVEPILOT_PROFILES=kubernetes OBSERVEPILOT_K8S_ACTIONS=1</code>, or set <code className="font-mono">OBSERVEPILOT_ACTIONS_ENABLED=true</code> and{" "}
-      <code className="font-mono">OBSERVEPILOT_ACTIONS_ALLOW=kubernetes</code> on the agent and grant the operate RBAC. Secrets are never read or written.
+      <code className="font-mono">OBSERVEPILOT_ACTIONS_ALLOW=kubernetes</code> on the agent and grant the operate RBAC. Add{" "}
+      <code className="font-mono">OBSERVEPILOT_K8S_SECRETS=1</code> to read and edit Secrets.
     </Hint>
   );
 }
@@ -275,7 +276,7 @@ export function CreateButton() {
 }
 
 export function ApplyModal({ open, onClose, initialYaml }: { open: boolean; onClose: () => void; initialYaml?: string }) {
-  const { vars } = useK8s();
+  const { vars, access } = useK8s();
   const defNs = singleNamespace(vars) ?? "default";
   const [tpl, setTpl] = useState("deployment");
   const [text, setText] = useState(initialYaml ?? TEMPLATES[0].yaml(defNs));
@@ -314,7 +315,7 @@ export function ApplyModal({ open, onClose, initialYaml }: { open: boolean; onCl
       size="lg"
       icon={Upload}
       title="Create / apply YAML"
-      description="Server-side apply of one or more documents (--- separated). Creates missing objects and updates existing ones. Secrets are refused."
+      description={`Server-side apply of one or more documents (--- separated). Creates missing objects and updates existing ones.${access.secrets ? "" : " Secrets are refused by this agent."}`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -335,7 +336,7 @@ export function ApplyModal({ open, onClose, initialYaml }: { open: boolean; onCl
             <label className="block">
               <span className="mb-1 block text-xs font-medium">Template</span>
               <Select value={tpl} onChange={(e) => pick(e.target.value)} className="h-8 text-xs">
-                {TEMPLATES.map((t) => (
+                {TEMPLATES.filter((t) => t.id !== "secret" || access.secrets).map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.label}
                   </option>

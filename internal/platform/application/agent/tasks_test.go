@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,5 +183,21 @@ func TestRunOnClusterUsesHostAgentsWithKubernetesCapability(t *testing.T) {
 	}
 	if _, err := svc.RunOnCluster(ctx, "org_1", "prj_1", "", "staging", contract.TaskRequest{Kind: contract.TaskK8sList}); !errors.Is(err, domain.ErrUnavailable) {
 		t.Fatalf("unknown cluster: %v", err)
+	}
+}
+
+func TestAuditParamsNeverContainSecretValues(t *testing.T) {
+	m := auditParams(contract.TaskK8sApply, json.RawMessage(`{"yaml":"apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\nstringData:\n  p: hunter2\n"}`)).(map[string]any)
+	if b, _ := json.Marshal(m); strings.Contains(string(b), "hunter2") {
+		t.Fatalf("secret manifest audited: %s", b)
+	}
+	m = auditParams(contract.TaskK8sData, json.RawMessage(`{"kind":"secret","name":"db","set":{"password":"hunter2"},"set_binary":{"k":"AA=="}}`)).(map[string]any)
+	b, _ := json.Marshal(m)
+	if strings.Contains(string(b), "hunter2") || !strings.Contains(string(b), "password") {
+		t.Fatalf("data change audited with values: %s", b)
+	}
+	m = auditParams(contract.TaskK8sApply, json.RawMessage(`{"yaml":"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n"}`)).(map[string]any)
+	if !strings.Contains(m["yaml"].(string), "ConfigMap") {
+		t.Fatal("non-secret manifest dropped")
 	}
 }

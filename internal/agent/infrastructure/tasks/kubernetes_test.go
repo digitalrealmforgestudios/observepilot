@@ -70,7 +70,9 @@ func newK8s(t *testing.T) *Kubernetes {
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	bare := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "debug", Namespace: "prod"}, Spec: corev1.PodSpec{NodeName: "n1"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
-	return NewKubernetesWith(kfake.NewSimpleClientset(pod.DeepCopy(), cj, node, dsPod, rsPod, bare), dyn, resettable{mapper})
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "prod", ResourceVersion: "7"}, Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{"password": []byte("hunter2"), "cert.der": {0xff, 0x00, 0xfe}}}
+	return NewKubernetesWith(kfake.NewSimpleClientset(pod.DeepCopy(), cj, node, dsPod, rsPod, bare, cm.DeepCopy(), sec), dyn, resettable{mapper})
 }
 
 func run(t *testing.T, h interface {
@@ -319,5 +321,95 @@ func TestScopeOf(t *testing.T) {
 		if got := scopeOf(ip); got != want {
 			t.Errorf("scopeOf(%q) = %s, want %s", ip, got, want)
 		}
+	}
+}
+
+func TestK8sSecretsDisabledByDefault(t *testing.T) {
+	k := newK8s(t)
+	for _, h := range []interface {
+		Run(context.Context, json.RawMessage) (any, error)
+	}{k8sDataGet{k}, k8sSecretGet{k}, k8sList{k}} {
+		if _, err := run(t, h, contract.K8sRef{Kind: "secret", Namespace: "prod", Name: "db"}); err == nil || !strings.Contains(err.Error(), "kubernetes-secrets") {
+			t.Fatalf("%T: %v", h, err)
+		}
+	}
+	if _, err := run(t, k8sData{k}, contract.K8sDataParams{Kind: "secret", Namespace: "prod", Name: "db", Set: map[string]string{"a": "b"}}); err == nil {
+		t.Fatal("secret write accepted while disabled")
+	}
+}
+
+func TestK8sSecretData(t *testing.T) {
+	k := newK8s(t).EnableSecrets(true)
+	out, err := run(t, k8sDataGet{k}, contract.K8sRef{Kind: "secret", Namespace: "prod", Name: "db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := out.(contract.K8sData)
+	if len(d.Entries) != 2 || !d.Entries[1].Hidden || d.Entries[1].Value != "" || d.Type != "Opaque" {
+		t.Fatalf("data.get leaked or wrong: %+v", d)
+	}
+	out, err = run(t, k8sSecretGet{k}, contract.K8sRef{Namespace: "prod", Name: "db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = out.(contract.K8sData)
+	if d.Entries[1].Key != "password" || d.Entries[1].Value != "hunter2" || !d.Entries[0].Binary || d.Entries[0].Value != "/wD+" {
+		t.Fatalf("secret.get = %+v", d)
+	}
+	// Set one key, delete another; untouched values stay.
+	_, err = run(t, k8sData{k}, contract.K8sDataParams{Kind: "secret", Namespace: "prod", Name: "db", ResourceVersion: "7", Set: map[string]string{"user": "app"}, Delete: []string{"cert.der"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, _ := k.cs.CoreV1().Secrets("prod").Get(context.Background(), "db", metav1.GetOptions{})
+	if string(sec.Data["password"]) != "hunter2" || string(sec.Data["user"]) != "app" || sec.Data["cert.der"] != nil {
+		t.Fatalf("secret after update = %v", sec.Data)
+	}
+	if _, err := run(t, k8sData{k}, contract.K8sDataParams{Kind: "secret", Namespace: "prod", Name: "db", ResourceVersion: "1", Set: map[string]string{"x": "y"}}); err == nil || !strings.Contains(err.Error(), "changed since") {
+		t.Fatalf("stale resourceVersion: %v", err)
+	}
+	if _, err := run(t, k8sData{k}, contract.K8sDataParams{Kind: "secret", Namespace: "prod", Name: "db", Set: map[string]string{"bad key": "y"}}); err == nil {
+		t.Fatal("invalid key accepted")
+	}
+	// The YAML view never shows Secret values.
+	out, err = run(t, k8sResources{k}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, rt := range out.([]contract.K8sResourceType) {
+		found = found || rt.Resource == "secrets"
+	}
+	if !found {
+		t.Fatal("secrets missing from k8s.resources when enabled")
+	}
+}
+
+func TestK8sConfigMapDataKeepsRedactedValues(t *testing.T) {
+	k := newK8s(t)
+	out, err := run(t, k8sDataGet{k}, contract.K8sRef{Kind: "configmap", Namespace: "prod", Name: "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := out.(contract.K8sData)
+	if d.Entries[0].Key != "DB_PASSWORD" || !d.Entries[0].Redacted || strings.Contains(d.Entries[0].Value, "hunter2") {
+		t.Fatalf("data.get = %+v", d)
+	}
+	if _, err := run(t, k8sData{k}, contract.K8sDataParams{Kind: "configmap", Namespace: "prod", Name: "app", Set: map[string]string{"LOG_LEVEL": "debug"}}); err != nil {
+		t.Fatal(err)
+	}
+	cm, _ := k.cs.CoreV1().ConfigMaps("prod").Get(context.Background(), "app", metav1.GetOptions{})
+	if cm.Data["DB_PASSWORD"] != "hunter2" || cm.Data["LOG_LEVEL"] != "debug" {
+		t.Fatalf("configmap after update = %v", cm.Data)
+	}
+	if _, err := run(t, k8sData{k}, contract.K8sDataParams{Kind: "configmap", Namespace: "prod", Name: "app", Set: map[string]string{"DB_PASSWORD": "••••••••"}}); err == nil {
+		t.Fatal("placeholder written as a value")
+	}
+}
+
+func TestSecretYAMLIsRedacted(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": map[string]any{"name": "s"}, "data": map[string]any{"a": "aHVudGVyMg=="}}}
+	if n := clean(u); n != 1 || u.Object["data"].(map[string]any)["a"] != "••••••••" {
+		t.Fatalf("secret not redacted (%d): %v", n, u.Object)
 	}
 }

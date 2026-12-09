@@ -37,6 +37,7 @@ type ClusterCollector struct {
 	ClusterName string `json:"cluster_name,omitempty"`
 	ClusterUID  string `json:"cluster_uid,omitempty"`
 	Actions     bool   `json:"actions"` // Kubernetes write actions enabled on the agent
+	Secrets     bool   `json:"secrets"` // Secret access enabled on the agent
 }
 
 // KubernetesCollectors handles GET /api/v1/kubernetes/collectors — every
@@ -55,7 +56,7 @@ func (h *Handler) KubernetesCollectors(c echo.Context) error {
 	for _, k := range agents {
 		a := k.Agent
 		out = append(out, ClusterCollector{AgentID: a.ID, Hostname: a.Hostname, Status: a.Status(now), Version: a.Version, Mode: a.Mode,
-			ClusterName: k.ClusterName, ClusterUID: k.ClusterUID, Actions: k.Actions})
+			ClusterName: k.ClusterName, ClusterUID: k.ClusterUID, Actions: k.Actions, Secrets: k.Secrets})
 	}
 	return c.JSON(http.StatusOK, out)
 }

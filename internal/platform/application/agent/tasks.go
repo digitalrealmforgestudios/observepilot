@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"sort"
 	"sync"
 	"time"
 
@@ -82,6 +84,7 @@ type K8sAgent struct {
 	ClusterName string
 	ClusterUID  string
 	Actions     bool // Kubernetes write actions enabled in its local agent.yaml
+	Secrets     bool // Secret access enabled in its local agent.yaml
 }
 
 // k8sAgent reports whether a serves Kubernetes tasks, from the
@@ -99,6 +102,7 @@ func k8sAgent(a agent.Agent) (K8sAgent, bool) {
 				if c.Name == contract.CapabilityK8sAPI && c.Status == contract.CapabilitySupported {
 					info.ClusterName, info.ClusterUID = c.Attributes["cluster_name"], c.Attributes["cluster_uid"]
 					info.Actions = c.Attributes["actions"] == "true"
+					info.Secrets = c.Attributes["secrets"] == "true"
 					return info, true
 				}
 			}
@@ -225,7 +229,7 @@ func (t *TaskService) run(ctx context.Context, a agent.Agent, req contract.TaskR
 	}
 
 	if write {
-		meta := map[string]any{"kind": req.Kind, "server_id": a.ServerID, "hostname": a.Hostname, "params": auditParams(req.Params)}
+		meta := map[string]any{"kind": req.Kind, "server_id": a.ServerID, "hostname": a.Hostname, "params": auditParams(req.Kind, req.Params)}
 		if res.Error != "" {
 			meta["error"] = res.Error
 			meta["outcome"] = "failed"
@@ -272,11 +276,31 @@ func taskError(res contract.AgentTaskResult) error {
 	return fmt.Errorf("%w: %s", base, res.Error)
 }
 
-// auditParams keeps audit entries readable: large manifests are truncated.
-func auditParams(raw json.RawMessage) any {
+// secretManifest matches a manifest that contains a Kubernetes Secret.
+var secretManifest = regexp.MustCompile(`(?m)^\s*kind:\s*["']?Secret["']?\s*$|"kind"\s*:\s*"Secret"`)
+
+// auditParams keeps audit entries readable (large manifests truncated) and
+// free of secret values: Secret manifests and the values of Secret key
+// changes are never recorded, only which keys changed.
+func auditParams(kind string, raw json.RawMessage) any {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil {
 		return nil
+	}
+	if y, ok := m["yaml"].(string); ok && secretManifest.MatchString(y) {
+		m["yaml"] = "(omitted: the manifest contains a Secret)"
+	}
+	if kind == contract.TaskK8sData {
+		for _, field := range []string{"set", "set_binary"} {
+			if vals, ok := m[field].(map[string]any); ok {
+				keys := make([]string, 0, len(vals))
+				for k := range vals {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				m[field] = keys // key names only, values are never audited
+			}
+		}
 	}
 	for k, v := range m {
 		if s, ok := v.(string); ok && len(s) > 2048 {

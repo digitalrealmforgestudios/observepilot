@@ -10,7 +10,8 @@ outbound control stream (gRPC). No inbound port is opened on the server.
 | Firewall status and rules (UFW) | read | host, node | `firewall` profile (`CAP_DAC_READ_SEARCH`) |
 | Kubernetes resource types, object list (kind-specific columns), YAML (ConfigMaps / env redacted, **Secrets never**), container logs (incl. previous instance) | read | host (`kubernetes` profile), cluster | default read-only RBAC |
 | Add / delete UFW rule, enable / disable / reload UFW | **write** | host, node | `actions.allow: [firewall]` + `firewall-admin` profile |
-| Create / apply YAML (server-side apply), edit (replace with conflict check), delete (propagation, dry-run), scale, rollout restart, evict pod, cordon / uncordon / drain node, trigger / suspend / resume CronJob | **write** | host (`kubernetes` profile), cluster | `actions.allow: [kubernetes]` + operate RBAC (`OBSERVEPILOT_K8S_ACTIONS=1`, or `rbac-actions.yaml` for the cluster collector) |
+| Create / apply YAML (server-side apply), edit (replace with conflict check), delete (propagation, dry-run), scale, rollout restart, evict pod, cordon / uncordon / drain node, trigger / suspend / resume CronJob, ConfigMap key-value edit (`k8s.data`) | **write** | host (`kubernetes` profile), cluster | `actions.allow: [kubernetes]` + operate RBAC (`OBSERVEPILOT_K8S_ACTIONS=1`, or `rbac-actions.yaml` for the cluster collector) |
+| Secrets: list, key names (`k8s.data.get`, values hidden), reveal decoded values (`k8s.secret.get`), create / edit / delete, key-value edit (`k8s.data`) | **write** (reveal included) | host (`kubernetes` profile) | **opt-in** `actions.allow: [kubernetes, kubernetes-secrets]` + Secret RBAC (`OBSERVEPILOT_K8S_SECRETS=1`) |
 
 ## Security model
 
@@ -29,7 +30,10 @@ Remote writes conflict with the original monitoring-only design, so they are
 
 Every write task is recorded in the audit log (`agent.task.<kind>`, actor,
 parameters — large manifests truncated — and outcome). Read tasks are not
-audited. Results never contain Kubernetes Secrets; environment variables,
+audited. Secret values only leave the server through `k8s.secret.get`, which
+needs the `kubernetes-secrets` opt-in and `infra:operate`, and is audited like
+a write; Secret YAML is always redacted, and the audit log records key names
+only (never values, and never manifests containing a Secret). Environment variables,
 labels, arguments and ConfigMap values whose key looks sensitive (`password`,
 `token`, `secret`, `api_key`, `credential`, `auth`, `dsn`, …) and passwords in
 URLs (`scheme://user:•••@host`) are replaced by `••••••••` on the agent, before
@@ -44,7 +48,10 @@ Guards on the agent:
   explicit confirmation).
 * Kubernetes apply is server-side apply with field manager `observepilot`;
   the dashboard runs a **dry-run** first and shows the result before applying.
-  Secrets in manifests are refused. Evictions go through the Eviction API,
+  Secrets in manifests are refused unless `kubernetes-secrets` is allowed.
+  Key-value edits (`k8s.data`) send only the changed keys with the loaded
+  `resourceVersion`: a concurrent change is refused, untouched hidden or
+  redacted values are kept. Evictions go through the Eviction API,
   so PodDisruptionBudgets are respected.
 
 ## Enable firewall actions on a Linux server
@@ -81,6 +88,14 @@ and sets `OBSERVEPILOT_ACTIONS_ENABLED=true` / `OBSERVEPILOT_ACTIONS_ALLOW=kuber
 in `/etc/systemd/system/observepilot-agent.service.d/kubernetes.conf` (local
 configuration only: the platform cannot enable actions remotely). Re-run
 without `OBSERVEPILOT_K8S_ACTIONS` to go back to read-only.
+
+Secrets are a separate opt-in: add `OBSERVEPILOT_K8S_SECRETS=1` (with
+`OBSERVEPILOT_K8S_ACTIONS=1`). The installer then binds
+`rbac-secrets.yaml` (get / list / watch) and `rbac-secrets-operate.yaml`
+(create / update / patch / delete) and adds `kubernetes-secrets` to
+`OBSERVEPILOT_ACTIONS_ALLOW`. The dashboard's Resources tab then lists
+Secrets and its **Data** tab edits ConfigMap and Secret keys one by one.
+Re-run without it to revoke (the bindings are removed).
 
 Editing an object whose YAML was shown with redacted values (`••••••••`)
 keeps the live value for every placeholder left untouched; protected
